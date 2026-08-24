@@ -4,15 +4,15 @@
 
 ```text
 A1 QueryBuilder: Plan -> SQLite Query
-A2 ontology eDSL: EnterpriseKnowledge -> Request -> Plan
-A3 ent-1 model: domain facts -> EnterpriseKnowledge
+A2 ontology eDSL: type/member metadata -> prepared Request -> Plan
+A3 ent-1 model: domain facts -> nominal types + typed properties
 A4 intent-1: private text intent -> typed Request -> public lower -> Query
 A5 query-1: JSON intent -> fixed query command -> production answer
 ```
 
 `Plan` 使用标准算子且方言中立；本轮 QueryBuilder 只具体化 SQLite，`Query` 形状为
-`{ sql: String, bindings: Array(Val) }`。A2 的 EnterpriseKnowledge 声明可接受的
-`PlanProfile`。A3 验证 `EnterpriseKnowledge + Request -> Plan -> Query`。
+`{ sql: String, bindings: Array(Val) }`。A2 的 prepared EnterpriseKnowledge 声明可接受的
+`PlanProfile`。A3 验证 `ontology property + Request -> Plan -> Query`。
 
 ## 角色与可见性
 

@@ -1,10 +1,12 @@
 # 本体 eDSL 设计契约
 
-本 eDSL 让企业以结构化方式表达 `EnterpriseKnowledge`，并提供稳定的 lowering：
+本 eDSL 让企业以 nominal types 与 typed properties 表达 `EnterpriseKnowledge`，并在
+module/tool stage 把这些 metadata 一次性编译为稳定的 lowering：
 
 ```text
-make_query_creator:
-  EnterpriseKnowledge -> Fn(Request) -> Plan
+nominal entity types + member/type properties
+  -> validated ontology root
+  -> Fn(Request) -> Plan
 ```
 
 `Plan`、标准算子和 `PlanProfile` 由 QueryBuilder 所有。eDSL 不定义替代 Plan，不负责
@@ -12,7 +14,7 @@ make_query_creator:
 
 ## EnterpriseKnowledge
 
-EnterpriseKnowledge 至少表达：
+EnterpriseKnowledge 的输入至少表达：
 
 - 不透明的 String revision 与封闭的领域 vocabulary；
 - 实体、属性、指标、维度和关系等 ontology 事实；
@@ -21,6 +23,20 @@ EnterpriseKnowledge 至少表达：
 - 安全关系与会扩张 grain 的关系；
 - 此知识接受的 QueryBuilder `PlanProfile`；
 - 将能力、关系和物理事实 lowering 为标准 Plan 算子的规则。
+
+企业实体使用具名 Struct 表达；nominal TypeId 是实体的内部身份，canonical member
+index 是字段的内部身份。物理列、key、relation、measure 与 dimension 等局部事实使用
+type/member typed property 就近表达，不得再建立一份语义相同、仅靠 EntityId、
+AttributeId 或 String 连接的平行事实目录。同一字段上的多个标注可以通过
+`Option(previous)` fold 合并为一个 property；type provider 可以在所有 member
+property 完成后读取封闭 snapshot。
+
+Ontology root 必须显式列出当前知识包含的 entity types，不依赖全局扫描。root provider
+负责收集 property、验证关系图和能力，并发布一个 prepared knowledge payload。该
+payload 可以包含普通 closure；跨模块 consumer 必须复用同一份已发布行为。
+
+对外 JSON intent 仍使用稳定、封闭的 measure/dimension 业务 vocabulary。该 vocabulary
+是交换协议，不得用进程内 TypeId 代替；但也不得为了它再复制实体、字段和关系结构。
 
 Knowledge 不能假定全企业只有一个 base entity。每项 measure 在自己的 natural grain
 上登记，一次请求由 measure 决定 base grain；多个 measure 必须 grain 兼容，否则明确
@@ -50,17 +66,21 @@ type QueryRequest(MeasureId, DimensionId, Subject, MeasureInput, DimensionInput)
 请求只能表达“要什么”，不能携带领域表达式、mapping、Plan 节点或 SQL。measure 与
 dimension 保持原始顺序；原始 subject 必须进入相关诊断。
 
-`make_query_creator(knowledge)(request)` 必须：
+prepared lowering 收到 request 后必须：
 
 1. 独立解析并授权每项能力；
 2. 验证指标 grain 兼容性；
 3. 推导维度所需实体并选择安全关系；
 4. 组装覆盖所有请求且没有额外请求的标准 Plan；
-5. 验证 Plan 只使用 `knowledge.plan_profile` 接受的能力；
+5. 验证 Plan 只使用 ontology root 的 `plan_profile` 接受的能力；
 6. 成功时发布 Plan，失败时通过 `fail!` 记录诊断且不发布部分 Plan。
 
 公共 API 不返回 Rejection、诊断数组或逐请求 Evidence。可恢复诊断由 Telora Host
 机制负责；eDSL 作者只按正常表达式语义使用 `fail!`。
+
+读取 TypeDesc、member property、建立索引、验证关系图和准备安全路径属于一次性准备
+阶段。每次业务 lowering 不得重新枚举完整 metadata、重建关系图或重新执行 BFS；热路径
+只消费 prepared payload 中的规范索引、路径与 closure。
 
 ## 关系与路径
 
@@ -74,7 +94,7 @@ truncation。任何不安全、缺失、未授权、grain 冲突或 profile 越�
 
 ## Plan 组装边界
 
-eDSL 使用 QueryBuilder 的公共标准算子构造 Plan。Plan 至少保留 knowledge revision、
+eDSL 使用 QueryBuilder 的公共标准算子构造 Plan。Plan 至少保留 ontology revision、
 基础数据源、有序 measure/dimension 投影、与维度一致的 grouping，以及按规范顺序
 选择的关系和 mapping。每个成功请求恰有一个对应投影，每个非基点需求都有路径覆盖。
 
@@ -85,6 +105,8 @@ eDSL API，也不得把 SQLite 细节写回方言中立 Plan 的语义。
 
 ## 公共边界
 
-公共 family、EnterpriseKnowledge 构造能力和 query creator 必须保持精确类型，不得
-使用 `Any`、`Dyn` 或 native 声明。API 名称、模块布局、图算法和内部状态表示由实现
-选择，但公共教程必须足以让企业作者在不读源码的情况下建立知识。
+公共 Request、Plan、Query、业务 vocabulary 和 lowering contract 必须保持精确类型，
+不得使用 `Any`、`Dyn` 或 native 声明擦除边界。Tool-stage/provider 内部可以受控使用
+TypeDesc、typed-property query 和 Dyn；最终 hot-path closure 不应重新动态解释完整
+metadata。API 名称、property carrier 的拆分、trait 使用、模块布局、图算法和内部索引
+由实现选择，但公共教程必须足以让企业作者在不读源码的情况下建立知识。

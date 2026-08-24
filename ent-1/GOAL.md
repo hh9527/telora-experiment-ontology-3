@@ -1,10 +1,11 @@
 # A3 目标：建立物流 EnterpriseKnowledge
 
-作为企业知识作者，使用 ontology eDSL 表达 `ent-1/DOMAIN.md`，得到具体的
-EnterpriseKnowledge。用合法和非法 Request 验证完整链路：
+作为企业知识作者，使用 ontology eDSL 把 `ent-1/DOMAIN.md` 表达为 nominal entity
+structs、member/type properties 与一个显式 ontology root。用合法和非法 Request 验证
+完整链路：
 
 ```text
-EnterpriseKnowledge + Request -> Plan -> Query
+prepared EnterpriseKnowledge + Request -> Plan -> Query
 ```
 
 不得查看上游私有实现，不得在企业 package 中重写 eDSL、Plan 或 QueryBuilder。
@@ -38,8 +39,8 @@ EnterpriseKnowledge + Request -> Plan -> Query
 
 ## 私有模型交付物（`ent-1-model.a3`）
 
-- `ent-1/src/model.telora`：封闭 vocabulary、领域事实、能力、表达式、关系 mapping、
-  PlanProfile，以及实例化的 EnterpriseKnowledge；
+- `ent-1/src/model.telora`：封闭 public vocabulary、nominal entity structs、字段/类型
+  properties、显式 ontology root、PlanProfile，以及准备后的 EnterpriseKnowledge；
 - `ent-1/src/bin/main.telora`：合法 Request 得到完整 Plan 和 Query；
 - `ent-1/src/bin/verify.telora`：验证 Plan 覆盖、profile 约束和 Query 确定性；
 - `ent-1/src/bin/invalid.telora`：非法场景产生 Host 诊断且无 Plan/Query；
@@ -51,7 +52,7 @@ EnterpriseKnowledge + Request -> Plan -> Query
 
 ## 公共查询面交付物（`ent-1-query-surface.a3`）
 
-- `ent-1/src/query.telora`：从同一份私有 `knowledge` 形成的公共 facade，只导出业务
+- `ent-1/src/query.telora`：从同一份私有 ontology root/property 形成的公共 facade，只导出业务
   vocabulary、typed Request 与 `lower(Request) -> Query`；
 - `ent-1/src/bin/query-surface.telora` 与 `ent-1/tests/query-surface.telora`：使用不针对
   隐藏意图的通用 typed Request，实际验证 facade 可加载、lowering 确定且结果可编码；
@@ -60,16 +61,18 @@ EnterpriseKnowledge + Request -> Plan -> Query
   规则、失败语义和 lowering 保证。
 
 不得修改 `ent-1/telora-deps.json`。不得复制共享算法、定义替代 Plan、用任意 builder
-手工组装 Plan、使用预渲染 SQL、`Any`、`Dyn` 或 String 语义身份。
+手工组装 Plan、使用预渲染 SQL、平行 entity/attribute/relation 事实目录或 String 语义
+身份。公共边界不得使用 `Any`/`Dyn` 擦除类型。
 
-公共查询面必须从私有 `knowledge` 捕获 lowering，不能手工维护第二份领域知识。公共
+公共查询面必须从私有 ontology root 的已发布 property 捕获 prepared lowering，不能
+手工维护第二份领域知识。公共
 文档和 facade 不得泄漏表名、列名、alias、join 路径/mapping、SQL 片段或模板。A3 永远
 不得读取 `intent-1/INTENT.md`；公共教程不能针对具体隐藏意图预写 Request 答案。
 
 合法入口必须分别保留并验证 Plan 与 Query：
 
 ```text
-plan  = make_query_creator(knowledge)(request)
+plan  = prepared_lower(ontology_root)(request)
 query = query_builder.transform(plan)
 ```
 

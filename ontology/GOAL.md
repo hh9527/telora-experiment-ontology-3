@@ -1,8 +1,9 @@
 # A2 目标：实现 EnterpriseKnowledge eDSL
 
-使用 Telora 实现 `ontology/DESIGN.md`：让企业表达结构化 EnterpriseKnowledge，
-并实现 `EnterpriseKnowledge -> Request -> Plan`。Plan、PlanProfile 与 Query 只能使用
-QueryBuilder 的公共交付，不得在 ontology 中另行定义。
+使用 Telora 实现 `ontology/DESIGN.md`：让企业以 nominal entity types、member/type
+typed properties 表达 EnterpriseKnowledge，并实现 metadata -> validated ontology
+root -> prepared `Fn(Request) -> Plan`。Plan、PlanProfile 与 Query 只能使用 QueryBuilder
+的公共交付，不得在 ontology 中另行定义。
 
 ## 完整输入清单
 
@@ -33,7 +34,8 @@ QueryBuilder 的公共交付，不得在 ontology 中另行定义。
 - `ontology/src/`：领域无关的可复用 eDSL；
 - `ontology/src/bin/main.telora`：虚构的小型知识经 Request 得到 Plan，并调用公共
   QueryBuilder 得到 Query 的成功示例；
-- `ontology/src/bin/verify.telora`：验证请求覆盖、关系选择和 profile 覆盖；
+- `ontology/src/bin/verify.telora`：验证 property fold、请求覆盖、关系选择、profile
+  覆盖、重复 lowering 确定性与跨模块 prepared behavior；
 - `ontology/src/bin/invalid.telora`：非法请求失败且不发布可信 Plan/Query；
 - `ontology/tests/ontology.telora`：公共类型与模块契约检查；
 - `ontology/DSL-TUTORIAL.md`：A3 可独立使用的教程；
@@ -41,7 +43,9 @@ QueryBuilder 的公共交付，不得在 ontology 中另行定义。
 - `ontology/NOTES.md`：设计、验证结果和限制。
 
 不得修改 `ontology/telora-deps.json`。不得包含物流题面中的实体、表、列、公式或
-mapping。不得用最终 builder、预渲染 SQL、`Any`、`Dyn` 或 String 身份逃逸。
+mapping。不得用最终 builder、预渲染 SQL、平行 entity/field 身份目录或 String 身份
+逃逸。公共边界不得用 `Any`/`Dyn` 擦除类型；provider 内部允许使用教程定义的受控反射
+接口，但每次 lowering 不得重新扫描 metadata、构图或执行 BFS。
 
 ## 验证
 
