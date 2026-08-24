@@ -1,0 +1,151 @@
+# ent-1/src/query.telora
+# 公共查询 facade：从同一份私有 ontology root（@src/model.telora 的 prepared）
+# 捕获 prepared lowering，只导出业务词汇（nominal id enum）、typed Request 与
+# lower(Request) -> Query。
+#
+# 不泄漏物理信息：本模块不导出实体类型（其 typed property 携带表/列 mapping）、
+# 不导出 Plan（携带 join mapping）、不含任何硬编码 SQL 片段或模板。公共 Request
+# 使用业务 id enum（MeasureId/DimensionId/FilterableDimensionId），下游经
+# JSON/codec 直接提交，无需提交 TypeId、物理表达式或 QueryBuilder 节点。
+# Query 由公共 QueryBuilder 从 prepared ontology 确定性生成。
+
+import "@src/model.telora" {
+    prepared,
+    OrdersCreated, DeliveredPackages, UnitsShipped,
+    OrderMonth, CustomerTier, OriginRegion, CarrierName, ServiceName,
+    ProductCategory,
+};
+import "ontology/ontology.telora" {
+    QueryRequest as OntQueryRequest,
+    Subject,
+    FilterOp,
+    OrderTarget as OntOrderTarget,
+    OrderDirection,
+};
+import "query-builder/lib.telora" as qb;
+import "std/array" as array;
+import "std/value" { Value };
+
+# ---------- 业务词汇（nominal id，下游可经 JSON/codec 提交） ----------
+
+export type MeasureId = enum {
+    'OrdersCreated,
+    'DeliveredPackages,
+    'UnitsShipped,
+};
+
+export type DimensionId = enum {
+    'OrderMonth,
+    'CustomerTier,
+    'OriginRegion,
+    'CarrierName,
+    'ServiceName,
+    'ProductCategory,
+};
+
+# 只含 DOMAIN 授权的可筛选维度（OrderMonth/CustomerTier/OriginRegion/
+# ProductCategory）。
+export type FilterableDimensionId = enum {
+    'OrderMonth,
+    'CustomerTier,
+    'OriginRegion,
+    'ProductCategory,
+};
+
+# ---------- typed Request（JSON/codec 可直接使用） ----------
+
+export type OrderTarget = enum { 'Measure(MeasureId), 'Dimension(DimensionId) };
+
+export type MeasureRequest = struct {
+    id: MeasureId,
+    subject: Subject,
+    input: Value,
+};
+export type DimensionRequest = struct {
+    id: DimensionId,
+    subject: Subject,
+    input: Value,
+};
+export type FilterRequest = struct {
+    id: FilterableDimensionId,
+    subject: Subject,
+    op: FilterOp,
+    input: Value,
+};
+export type OrderRequest = struct {
+    target: OrderTarget,
+    direction: OrderDirection,
+};
+export type QueryRequest = struct {
+    measures: Array(MeasureRequest),
+    dimensions: Array(DimensionRequest),
+    filters: Array(FilterRequest),
+    ordering: Array(OrderRequest),
+    limit: Option(Int),
+};
+
+export { Subject, FilterOp, Value, OrderDirection };
+
+# ---------- 内部映射：业务 id -> 企业知识 capability TypeId ----------
+
+def measure_type: Fn(MeasureId) -> Type = fn(id) {
+    match id {
+        'OrdersCreated => OrdersCreated,
+        'DeliveredPackages => DeliveredPackages,
+        'UnitsShipped => UnitsShipped,
+    }
+};
+
+def dimension_type: Fn(DimensionId) -> Type = fn(id) {
+    match id {
+        'OrderMonth => OrderMonth,
+        'CustomerTier => CustomerTier,
+        'OriginRegion => OriginRegion,
+        'CarrierName => CarrierName,
+        'ServiceName => ServiceName,
+        'ProductCategory => ProductCategory,
+    }
+};
+
+def filterable_dimension_type: Fn(FilterableDimensionId) -> Type = fn(id) {
+    match id {
+        'OrderMonth => OrderMonth,
+        'CustomerTier => CustomerTier,
+        'OriginRegion => OriginRegion,
+        'ProductCategory => ProductCategory,
+    }
+};
+
+def to_internal_request: Fn(QueryRequest) -> OntQueryRequest = fn(request) {
+    {
+        measures: array.map(request.measures, fn(item) {
+            {id: measure_type(item.id), subject: item.subject, input: item.input}
+        }),
+        dimensions: array.map(request.dimensions, fn(item) {
+            {id: dimension_type(item.id), subject: item.subject, input: item.input}
+        }),
+        filters: array.map(request.filters, fn(item) {
+            {id: filterable_dimension_type(item.id), subject: item.subject, op: item.op, input: item.input}
+        }),
+        ordering: array.map(request.ordering, fn(item) {
+            let internal_target: OntOrderTarget = match item.target {
+                'Measure(mid) => 'Measure(measure_type(mid)),
+                'Dimension(did) => 'Dimension(dimension_type(did)),
+            };
+            {target: internal_target, direction: item.direction}
+        }),
+        limit: request.limit,
+    }
+};
+
+# ---------- lowering：Request -> Query ----------
+
+# 从已发布的 prepared ontology root 捕获 lowering：先得到规范 Plan，再由公共
+# QueryBuilder 的 SQLite transform 得到确定性 Query。任何失败（未知/未获准能力、
+# 未授权、grain 冲突、fan-out-only 维度、筛选/排序/limit 不合法）都以 fail!
+# 原子传播，不发布部分 Query；本 facade 不定义替代 Plan、不手工组装 Plan。
+export def lower: Fn(QueryRequest) -> qb.Query = fn(request) {
+    let internal: OntQueryRequest = to_internal_request(request);
+    let plan: qb.Plan = prepared.lower(internal);
+    qb.transform_sqlite(plan, prepared.profile)
+};

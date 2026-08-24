@@ -1,0 +1,14 @@
+import "ent-1/query.telora" as query;
+import "std/codec" as codec;
+import "std/json" as json;
+import "std/result" as result;
+import "std/value" { Value };
+import "@src/request.telora" as request;
+
+def lowered = query.lower(request.legal_request);
+
+# 合法意图得到完整 Query：输出必须同时保留 SQL 与有序 bindings。
+export def output: String = do {
+    let encoded = codec.encode(Value, lowered) |> result.unwrap;
+    json.stringify(encoded)
+};

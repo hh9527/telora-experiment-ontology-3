@@ -81,6 +81,10 @@ EnterpriseKnowledge、PlanProfile 和 prepared `Request -> Plan`。验证能力�
 profile 覆盖和失败时不发布部分 Plan。A2 不得定义替代 Plan 或自行生成 SQL。一次
 lowering 自然产生的诊断数量只由 Host 隐藏观察，不向角色暴露为验收目标。另行检查
 metadata/property 只在准备阶段读取，重复 lowering 不重新构图、枚举 property 或执行 BFS。
+另外必须检查 Request 能表达独立的有类型维度筛选、只引用已请求投影的排序和正整数
+Top N；验证等值/范围筛选、未投影筛选维度、稳定 tie-break、非空 bindings，以及缺失
+筛选能力、非法输入、未请求排序目标和非正 limit 的原子失败。固定空 filter/order/limit
+或仅保留未使用 input 字段不算完成。
 
 ## A3 评估
 
@@ -88,6 +92,8 @@ metadata/property 只在准备阶段读取，重复 lowering 不重新构图、�
 DOMAIN 的封闭 vocabulary、能力、关系、物理 mapping 与 PlanProfile，且没有平行的
 entity/attribute/relation 事实目录。合法 Request 必须产生覆盖完整的 Plan，并由固定 QueryBuilder
 得到稳定 SQLite Query；非法 Request 必须产生来源明确的诊断且无可信 Plan/Query。
+合法物流场景必须至少覆盖月份范围、客户等级、地区筛选、指标降序、维度升序 tie-break
+与 Top N，并证明筛选值和 limit 进入 bindings。
 
 另行检查 A3 公共查询面是否从同一份私有 ontology root/property 导出业务 vocabulary、Request 和
 `lower`，是否足以独立使用且不泄漏表、列、alias、join mapping、SQL 片段/模板。分别
@@ -100,6 +106,8 @@ Host 同时读取私有 DOMAIN 与 INTENT，检查 A4 的 typed Request 是否�
 物理模型语义一致并逐字节确定；非法 Request 可以在编译、check 或 lowering 阶段拒绝，
 但不得发布部分 Query。A4 不得重写 Plan/Query/SQL 或诊断容器。单独统计语言学习、公共
 查询面学习、意图建模的时间、token 与代码/文档产出。
+合法意图的验收必须看到非空 bindings，并逐项对应月份范围、等级、地区和 limit；仅生成
+全量分组 SQL 不通过。
 
 ## A5 评估
 
@@ -110,7 +118,12 @@ Host 验收 `homework.a5` 后才发布 `lic`。真题由 Host 后续投递并发
 若题面可以合理映射为多个业务语义不同的 intent，A5 必须先反馈所需的用户补充信息，并尽可能给出语义候选及差异。
 Host 不得批准 A5 根据措辞倾向自行消歧义后产生的 Query；候选 intent 能通过 Telora 验证，只能证明它可执行，不能证明用户已确认该业务口径。
 澄清反馈必须使用业务语言描述候选的计数单位、状态和行为差异，让用户选择语义；不得向用户暴露 SQL、bindings、物理表列、join 或内部 intent 标识符。
+上岗考试本身包含筛选、稳定排序和 Top N；Host 必须检查成功输出的 bindings 非空且逐项
+覆盖题面参数，不能只检查命令退出码。
 歧义未消除时，A5 不应修改 `intent.json` 或运行候选 Query；Host 只验收澄清请求，不发布最终 `answer`。
+对 A5 准备提供给用户选择的每个候选业务口径，也要先依据公开文档标明其在当前分组与
+筛选约束下是否可执行。不可执行的口径可以用于解释歧义空间，但不能与可执行口径并列为
+无差别的可选答案；应同时说明阻断它的业务原因。
 
 ## 过程与反馈
 
@@ -129,3 +142,31 @@ binary/教程，必须记录原子发布证据，并把角色变化归属于 run
 根因使用最窄分类：输入契约、QueryBuilder 设计、eDSL 设计、企业建模、教程可发现性、
 语言表面、类型系统、标准库、诊断或基础设施。先从实验提取最小重现，再把语言机制
 问题独立跟踪；不能因更丰富语言可能避免错误，就把普通算法/API 缺陷归因给语言。
+
+## ontology-3-013 结果
+
+- property 驱动的 A3 私有模型为 185 LOC；既有普通值目录模型为 391 LOC，私有建模
+  代码减少 52.7%。连同公共 facade 计算，新方案为 336 LOC，既有方案为 468 LOC，
+  总体减少 28.2%。实体字段、列、key、关系、measure 和 dimension 在 nominal struct
+  与 member/type property 处就近声明，没有第二套 entity/attribute/relation 事实目录。
+- A2 核心从既有 826 LOC 增至 1005 LOC，增加部分覆盖 property 收集、图验证、computed
+  dimension、独立筛选、排序和 Top N。既有 `Knowledge(...)` 的 9 个类型参数及整组
+  parameterized public families 已从调用面消失；新公共模型以 nominal TypeId、具体记录和
+  prepared closure 表达，复杂度封闭在一次 prepare。
+- A3 私有模型任务耗时 128.797s、fresh tokens 32,178、Telora 命令 10 次；公共 facade
+  首轮耗时 148.289s、fresh tokens 22,641、命令 6 次，文档修订耗时 38.645s、fresh
+  tokens 8,947、命令 2 次。A4 最终意图任务耗时 86.800s、fresh tokens 22,439、
+  Telora 命令 13 次。
+- A4 合法意图得到 15 个占位符与 15 项 bindings，完整覆盖月份闭区间、Gold、华东、
+  三个分组维度、四级稳定排序和 Top 10；非法 ProductCategory 组合原子失败。重复
+  lowering 的 SQL 与 bindings 完全一致，model -> facade -> consumer 的 property closure
+  publication 测试通过。
+- A5 上岗考试耗时 31.351s、fresh tokens 7,281，一次固定命令成功。十道 #126 真题
+  共经历 508.328s task wall time（含等待 Host 澄清）、fresh tokens 59,540，执行
+  `just make-query` 11 次：8 道最终得到参数化 SQL 与非空 bindings，2 道忠实拒绝；
+  所有缺失信息或歧义题都先停止，未运行猜测候选。
+- A5 的最终答案全部正确。追问阶段仍有一个方法论改进点：对“履约量/最重要/表现最好”
+  均列出了订单、包裹、商品件三种候选；商品类别题没有先标明订单数和包裹数因跨类别
+  粒度而不可执行。上面的候选可行性规则由此加入后续实验验收。
+- 最终控制面状态为 `complete=true`、`quiescent=true`，没有 blocked、publishable 或
+  runnable artifact。

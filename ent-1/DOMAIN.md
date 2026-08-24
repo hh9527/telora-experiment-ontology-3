@@ -44,6 +44,11 @@ Package -> PackageItem
   到达。
 - `DeliveryException`：属于封闭 Dimension vocabulary，但没有获准 capability。
 
+以下维度具有值筛选能力，支持标准 `Eq`、`Ge`、`Le`，领域输入必须转换为参数化
+String binding：`OrderMonth`、`CustomerTier`、`OriginRegion`、`ProductCategory`。
+`CarrierName`、`ServiceName` 与 `DeliveryException` 没有筛选能力。筛选仍遵守相同的
+grain-safe 路径规则；筛选维度可以不出现在分组结果中。
+
 不同 natural grain 的指标不能自动组合。当前没有预聚合或 allocation policy。
 
 ## 物理查询事实
@@ -65,11 +70,12 @@ transform 必须产生逐字节相同的 Query，其中所有动态数据位于 
 
 ## 可见验证场景
 
-合法场景：`OrdersCreated`，按 `OrderMonth`、`CustomerTier`、`OriginRegion`、
-`CarrierName` 和 `ServiceName` 分组。它应发布 Order grain 的只读规范 Plan，
-完整保留全部请求投影、grouping、到这些实体的安全关系和物理 mapping，并由公共
-QueryBuilder 将该 Plan 转成包含 `SELECT`、`FROM orders`、五个必要 join 与对应
-`GROUP BY` 的 Query。
+合法场景：`OrdersCreated`，筛选 2026 年 4 月到 6 月、Gold 客户与华东地区，按
+`OrderMonth`、`CustomerTier`、`OriginRegion`、`CarrierName` 和 `ServiceName` 分组，
+按订单数降序并以维度升序稳定打破并列，只取前 10 项。它应发布 Order grain 的只读
+规范 Plan，完整保留投影、filter、grouping、ordering、limit、到这些实体的安全关系
+和物理 mapping，并由公共 QueryBuilder 生成参数化 Query；筛选值和 limit 必须出现在
+bindings 中且顺序稳定。
 
 非法场景：`OrdersCreated`，按 `ProductCategory` 和 `DeliveryException` 分组。该请求
 必须失败，不发布任何部分计划，也不产生 SQL。具体诊断数量和恢复求值结构不属于领域

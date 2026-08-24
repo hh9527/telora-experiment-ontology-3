@@ -57,21 +57,51 @@ type Request(Id, Subject, Input) = struct {
   input: Input,
 };
 
+type FilterOp = enum { 'Eq, 'Ge, 'Le };
+type FilterRequest(DimensionId, Subject, FilterInput) = struct {
+  id: DimensionId,
+  subject: Subject,
+  op: FilterOp,
+  input: FilterInput,
+};
+
+type OrderTarget(MeasureId, DimensionId) = enum {
+  'Measure(MeasureId),
+  'Dimension(DimensionId),
+};
+type OrderRequest(MeasureId, DimensionId) = struct {
+  target: OrderTarget(MeasureId, DimensionId),
+  direction: OrderDirection,
+};
+
 type QueryRequest(MeasureId, DimensionId, Subject, MeasureInput, DimensionInput) = struct {
   measures: Array(Request(MeasureId, Subject, MeasureInput)),
   dimensions: Array(Request(DimensionId, Subject, DimensionInput)),
+  filters: Array(FilterRequest(DimensionId, Subject, FilterInput)),
+  ordering: Array(OrderRequest(MeasureId, DimensionId)),
+  limit: Option(Int),
 };
 ```
 
 请求只能表达“要什么”，不能携带领域表达式、mapping、Plan 节点或 SQL。measure 与
-dimension 保持原始顺序；原始 subject 必须进入相关诊断。
+dimension 保持原始顺序；原始 subject 必须进入相关诊断。`filters` 是有序的维度
+筛选，每项携带封闭 DimensionId、Subject、领域自定义的有类型输入和标准比较操作
+`Eq` / `Ge` / `Le`；企业知识负责把输入转换为 QueryBuilder `Val`。筛选维度不必
+同时投影，但仍须授权并选择 grain-safe 路径。多个筛选按请求顺序用标准 `And`
+组合，所有值进入 bindings。普通和 computed dimension 都可以显式声明筛选
+capability；computed dimension 的筛选必须复用同一规范计算表达式。未显式声明筛选
+capability 的维度必须拒绝 filter，不能把任意标量输入视作默认授权。
+
+`ordering` 只能以 `Measure(id)` / `Dimension(id)` 引用本请求已经选择的投影，并
+指定 `Asc` / `Desc`；不得接受任意表达式。`limit` 是可选正整数，表达 Top N；非正
+整数必须诊断失败。筛选值和 limit 都必须由 QueryBuilder 参数化，不能写入 SQL 文本。
 
 prepared lowering 收到 request 后必须：
 
 1. 独立解析并授权每项能力；
 2. 验证指标 grain 兼容性；
 3. 推导维度所需实体并选择安全关系；
-4. 组装覆盖所有请求且没有额外请求的标准 Plan；
+4. 组装覆盖所有请求且没有额外请求的标准 Plan，包括筛选所需安全路径、稳定排序和 Top N；
 5. 验证 Plan 只使用 ontology root 的 `plan_profile` 接受的能力；
 6. 成功时发布 Plan，失败时通过 `fail!` 记录诊断且不发布部分 Plan。
 
@@ -95,8 +125,9 @@ truncation。任何不安全、缺失、未授权、grain 冲突或 profile 越�
 ## Plan 组装边界
 
 eDSL 使用 QueryBuilder 的公共标准算子构造 Plan。Plan 至少保留 ontology revision、
-基础数据源、有序 measure/dimension 投影、与维度一致的 grouping，以及按规范顺序
-选择的关系和 mapping。每个成功请求恰有一个对应投影，每个非基点需求都有路径覆盖。
+基础数据源、有序 measure/dimension 投影、与维度一致的 grouping、有序 filter、
+ordering、limit，以及按规范顺序选择的关系和 mapping。每个成功请求恰有一个对应
+投影，每个非基点投影或筛选需求都有路径覆盖。排序表达式只能从已解析的投影构造。
 
 企业不能提供一个“最终 Plan builder”替 eDSL 手工完成组装；eDSL 也不能根据 String
 label 反查领域数据。Plan 完成后必须调用 QueryBuilder 的 profile 验证。eDSL 的成功

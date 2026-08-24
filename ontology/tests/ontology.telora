@@ -1,1 +1,195 @@
-export def output = "add focused ontology validation";
+# ontology/tests/ontology.telora
+# 公共类型与模块契约检查：由 `telora check @test/ontology.telora -C ontology` 求值。
+# 任一 export 断言失败都会 fail!，使 check 返回 status: "error" 与非零退出。
+
+import "@src/ontology.telora" as ont;
+import "@src/example.telora" { prepared, Session, Feedback, Response, Rating, SessionCount, TotalCapacity, Track, CreatedMonth, LongSessions };
+import "query-builder/lib.telora" as qb;
+import "std/array" as array;
+import "std/string" as string;
+
+def subj: ont.Subject = {tenant: "test", role: "admin"};
+
+# 契约：prepared 携带 revision 与 profile
+export def t_revision: Bool = do {
+    if prepared.revision == "conference-ontology-v1" { 'True } else { fail!("contract: revision mismatch", prepared.revision) }
+};
+
+export def t_profile: Bool = do {
+    let p = prepared.profile;
+    if p.allow_joins && p.allow_group_by && p.allow_filter { 'True } else { fail!("contract: profile shape unexpected", p) }
+};
+
+# 契约：实体清单来自显式 collect（含 source mapping 与 key）
+export def t_entities: Bool = do {
+    let e = match ont.find_entity(prepared.entities, Session) {
+        'Some(x) => x,
+        'None => fail!("contract: Session not in entity list"),
+    };
+    let key_ok = match ont.entity_key(e) {
+        'Some(_) => 'True,
+        'None => fail!("contract: Session has no key"),
+    };
+    if e.table == "conference_sessions" && e.alias == "s" && key_ok { 'True } else { fail!("contract: Session source mapping wrong", e.table, e.alias) }
+};
+
+# 契约：请求项只表达"要什么"（Atom 无关，id 是 capability TypeId；subject 保留）
+export def t_request_shape: Bool = do {
+    let req: ont.QueryRequest = {
+        measures: [{id: SessionCount, subject: subj, input: 'None}],
+        dimensions: [{id: Track, subject: subj, input: 'None}],
+        filters: [],
+        ordering: [],
+        limit: 'None,
+    };
+    let plan = prepared.lower(req);
+    if plan.revision == prepared.revision { 'True } else { fail!("contract: plan revision mismatch", plan.revision) }
+};
+
+# 契约：lowering 产出的 Plan 必须通过 profile 验证
+export def t_plan_valid: Bool = do {
+    let req: ont.QueryRequest = {
+        measures: [{id: SessionCount, subject: subj, input: 'None}],
+        dimensions: [{id: Track, subject: subj, input: 'None}],
+        filters: [],
+        ordering: [],
+        limit: 'None,
+    };
+    match qb.validate(prepared.lower(req), prepared.profile) {
+        'Ok(_) => 'True,
+        'Err(issue) => fail!("contract: plan failed profile validation", issue),
+    }
+};
+
+# 契约：受控表达式字面量绑定化（substr 参数进 bindings，不进 SQL 文本）
+export def t_bound_literals: Bool = do {
+    let req: ont.QueryRequest = {
+        measures: [{id: SessionCount, subject: subj, input: 'None}],
+        dimensions: [
+            {id: Track, subject: subj, input: 'None},
+            {id: CreatedMonth, subject: subj, input: 'None},
+        ],
+        filters: [],
+        ordering: [],
+        limit: 'None,
+    };
+    let query = qb.transform_sqlite(prepared.lower(req), prepared.profile);
+    let has1 = array.any(query.bindings, fn(v) {
+        match v { 'Int(i) => i == 1, _ => 'False }
+    });
+    let has7 = array.any(query.bindings, fn(v) {
+        match v { 'Int(i) => i == 7, _ => 'False }
+    });
+    if has1 && has7 { 'True } else { fail!("contract: literal binding missing", query.sql, query.bindings) }
+};
+
+# 契约：filter 输入同样绑定化（LIMIT/WHERE 值不进入 SQL 文本）
+export def t_filter_bound: Bool = do {
+    let req: ont.QueryRequest = {
+        measures: [{id: LongSessions, subject: subj, input: 'Int(60)}],
+        dimensions: [],
+        filters: [],
+        ordering: [],
+        limit: 'None,
+    };
+    let query = qb.transform_sqlite(prepared.lower(req), prepared.profile);
+    let has60 = array.any(query.bindings, fn(v) {
+        match v { 'Int(i) => i == 60, _ => 'False }
+    });
+    if has60 { 'True } else { fail!("contract: filter value not bound", query.sql, query.bindings) }
+};
+
+# 契约：有类型维度筛选（Eq/Ge/Le；值绑定化；顺序稳定）
+export def t_dimension_filters: Bool = do {
+    let req: ont.QueryRequest = {
+        measures: [{id: SessionCount, subject: subj, input: 'None}],
+        dimensions: [{id: Track, subject: subj, input: 'None}],
+        filters: [
+            {id: CreatedMonth, subject: subj, op: 'Ge, input: 'String("2026-04")},
+            {id: CreatedMonth, subject: subj, op: 'Le, input: 'String("2026-06")},
+        ],
+        ordering: [],
+        limit: 'None,
+    };
+    let query = qb.transform_sqlite(prepared.lower(req), prepared.profile);
+    let apr = match array.find(query.bindings, fn(v) {
+        match v { 'String(s) => s == "2026-04", _ => 'False }
+    }) {
+        'Some(_) => 'True,
+        'None => 'False,
+    };
+    let jun = match array.find(query.bindings, fn(v) {
+        match v { 'String(s) => s == "2026-06", _ => 'False }
+    }) {
+        'Some(_) => 'True,
+        'None => 'False,
+    };
+    if apr && jun { 'True } else { fail!("contract: dimension filter values not bound", query.sql, query.bindings) }
+};
+
+# 契约：排序与 Top N（OrderTarget 显式区分 measure/dimension；limit -> LIMIT ?）
+export def t_order_limit: Bool = do {
+    let req: ont.QueryRequest = {
+        measures: [{id: TotalCapacity, subject: subj, input: 'None}],
+        dimensions: [{id: Track, subject: subj, input: 'None}],
+        filters: [],
+        ordering: [
+            {target: 'Measure(TotalCapacity), direction: 'Desc},
+            {target: 'Dimension(Track), direction: 'Asc},
+        ],
+        limit: 'Some(5),
+    };
+    let plan = prepared.lower(req);
+    let order_ok = array.length(plan.ordering) == 2;
+    let limit_ok = match plan.limit {
+        'Some(n) => n == 5,
+        'None => 'False,
+    };
+    let query = qb.transform_sqlite(plan, prepared.profile);
+    let has5 = array.any(query.bindings, fn(v) {
+        match v { 'Int(i) => i == 5, _ => 'False }
+    });
+    if order_ok && limit_ok && has5 { 'True } else { fail!("contract: ordering/limit lowering wrong", plan, query.sql) }
+};
+
+# 契约：computed 维度筛选复用 computed 规范表达式（不退回原始列），
+# 内部字面量与月份值按占位符顺序进入 bindings
+export def t_computed_filter: Bool = do {
+    let req: ont.QueryRequest = {
+        measures: [{id: SessionCount, subject: subj, input: 'None}],
+        dimensions: [{id: CreatedMonth, subject: subj, input: 'None}],
+        filters: [
+            {id: CreatedMonth, subject: subj, op: 'Ge, input: 'String("2026-04")},
+            {id: CreatedMonth, subject: subj, op: 'Le, input: 'String("2026-06")},
+        ],
+        ordering: [],
+        limit: 'None,
+    };
+    let query = qb.transform_sqlite(prepared.lower(req), prepared.profile);
+    let sql_ok = string.contains(query.sql, "substr(s.created_at, ?, ?) >=");
+    let apr = array.any(query.bindings, fn(v) {
+        match v { 'String(s) => s == "2026-04", _ => 'False }
+    });
+    let jun = array.any(query.bindings, fn(v) {
+        match v { 'String(s) => s == "2026-06", _ => 'False }
+    });
+    if sql_ok && apr && jun { 'True } else { fail!("contract: computed filter lowering wrong", query.sql, query.bindings) }
+};
+
+# 契约：反向 fan-out 可达性（派生边只进 reach，不进 safe path）
+export def t_derived_reach: Bool = do {
+    let base_paths = match ont.find_base_paths(prepared.base_paths, Session) {
+        'Some(b) => b,
+        'None => fail!("contract: no base paths for Session"),
+    };
+    let reach = match array.find(prepared.reach, fn(r) { r.base == Session }) {
+        'Some(r) => r,
+        'None => fail!("contract: no reach info for Session"),
+    };
+    let safe_excludes = !array.any(base_paths.paths, fn(p) { p.target == Feedback }) &&
+                        !array.any(base_paths.paths, fn(p) { p.target == Rating });
+    let reach_includes = array.any(reach.entities, fn(t) { t == Feedback }) &&
+                         array.any(reach.entities, fn(t) { t == Response }) &&
+                         array.any(reach.entities, fn(t) { t == Rating });
+    if safe_excludes && reach_includes { 'True } else { fail!("contract: derived fan-out reachability wrong", prepared.reach) }
+};

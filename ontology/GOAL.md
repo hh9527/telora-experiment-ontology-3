@@ -32,9 +32,10 @@ root -> prepared `Fn(Request) -> Plan`。Plan、PlanProfile 与 Query 只能使�
 ## 交付物
 
 - `ontology/src/`：领域无关的可复用 eDSL；
-- `ontology/src/bin/main.telora`：虚构的小型知识经 Request 得到 Plan，并调用公共
-  QueryBuilder 得到 Query 的成功示例；
-- `ontology/src/bin/verify.telora`：验证 property fold、请求覆盖、关系选择、profile
+- `ontology/src/bin/main.telora`：虚构的小型知识经包含筛选、排序和 Top N 的 Request
+  得到 Plan，并调用公共 QueryBuilder 得到带非空 bindings 的 Query；
+- `ontology/src/bin/verify.telora`：验证 property fold、请求覆盖、关系选择、等值与
+  范围筛选、未投影筛选维度、指标降序加维度升序、Top N、bindings 顺序、profile
   覆盖、重复 lowering 确定性与跨模块 prepared behavior；
 - `ontology/src/bin/invalid.telora`：非法请求失败且不发布可信 Plan/Query；
 - `ontology/tests/ontology.telora`：公共类型与模块契约检查；
@@ -46,6 +47,14 @@ root -> prepared `Fn(Request) -> Plan`。Plan、PlanProfile 与 Query 只能使�
 mapping。不得用最终 builder、预渲染 SQL、平行 entity/field 身份目录或 String 身份
 逃逸。公共边界不得用 `Any`/`Dyn` 擦除类型；provider 内部允许使用教程定义的受控反射
 接口，但每次 lowering 不得重新扫描 metadata、构图或执行 BFS。
+
+`QueryRequest` 必须直接表达独立的有类型维度筛选、有序排序和可选正整数 Top N；
+不能只保留一个未使用的通用 `input`，不能把 filter 固定为 None，也不能固定输出空
+ordering/limit。非法筛选值、未授权或缺失筛选能力、未请求排序目标和非正 limit
+必须原子失败。
+至少一个测试必须对 computed dimension 做范围筛选；至少一个已知且可分组但不可筛选
+的维度必须产生缺失 capability 诊断。排序目标必须以封闭 Measure/Dimension 变体区分，
+不得用裸 Type 加查找顺序推断类别。
 
 ## 验证
 

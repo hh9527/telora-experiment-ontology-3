@@ -1,0 +1,44 @@
+import "ent-1/query.telora" as query;
+
+export def subject: query.Subject = { tenant: "a4", role: "query-designer" };
+
+# 合法意图：统计 2026 年 4 月到 6 月期间 Gold 客户从“华东”地区发货的已创建订单数，
+# 并按订单创建月份、客户等级和发货仓库所属地区分组；按订单数降序，只返回前 10 组，
+# 订单数相同时依次按月份、客户等级、地区名称升序。
+export def legal_request: query.QueryRequest = {
+    measures: [
+        { id: 'OrdersCreated, subject, input: 'None },
+    ],
+    dimensions: [
+        { id: 'OrderMonth, subject, input: 'None },
+        { id: 'CustomerTier, subject, input: 'None },
+        { id: 'OriginRegion, subject, input: 'None },
+    ],
+    filters: [
+        { id: 'OrderMonth, subject, op: 'Ge, input: 'String("2026-04") },
+        { id: 'OrderMonth, subject, op: 'Le, input: 'String("2026-06") },
+        { id: 'CustomerTier, subject, op: 'Eq, input: 'String("Gold") },
+        { id: 'OriginRegion, subject, op: 'Eq, input: 'String("华东") },
+    ],
+    ordering: [
+        { target: 'Measure('OrdersCreated), direction: 'Desc },
+        { target: 'Dimension('OrderMonth), direction: 'Asc },
+        { target: 'Dimension('CustomerTier), direction: 'Asc },
+        { target: 'Dimension('OriginRegion), direction: 'Asc },
+    ],
+    limit: 'Some(10),
+};
+
+# 非法意图：统计已创建订单数，并按所含商品的商品类别分组。
+# 忠实保留该组合（不替换维度、不改变 grain），公共模型应整体拒绝且无 Query。
+export def invalid_request: query.QueryRequest = {
+    measures: [
+        { id: 'OrdersCreated, subject, input: 'None },
+    ],
+    dimensions: [
+        { id: 'ProductCategory, subject, input: 'None },
+    ],
+    filters: [],
+    ordering: [],
+    limit: 'None,
+};

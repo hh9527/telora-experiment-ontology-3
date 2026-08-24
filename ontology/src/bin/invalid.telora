@@ -1,0 +1,300 @@
+# ontology/src/bin/invalid.telora
+# 非法请求必须失败且不发布可信 Plan/Query。
+# 本模块由 `telora run invalid -C ontology --best-effort` 运行：
+# 每个 case_* export 都是独立失败根，best-effort 会收集全部诊断；
+# 只要出现任何 error 就不会产生 Entry effect（output 不发布），退出码非零。
+
+import "@src/ontology.telora" as ont;
+import "@src/example.telora" { prepared, prepared_narrow, SessionCount, TotalCapacity, LongSessions, Track, CreatedMonth, SpeakerOrg, RatingScore, SessionTitle };
+import "query-builder/lib.telora" as qb;
+import "std/array" as array;
+
+def subj: ont.Subject = {tenant: "invalid", role: "analyst"};
+def admin: ont.Subject = {tenant: "invalid", role: "admin"};
+
+type MissingCap = struct {};
+type MissingDim = struct {};
+type Unrequested = struct {};
+
+# ---- 1) 未知 measure 能力 ----
+def case_unknown_measure: qb.Plan = do {
+    let req: ont.QueryRequest = {
+        measures: [{id: MissingCap, subject: subj, input: 'None}],
+        dimensions: [],
+        filters: [],
+        ordering: [],
+        limit: 'None,
+    };
+    prepared.lower(req)
+};
+
+# ---- 2) 未授权能力（analyst 无权访问 TotalCapacity）----
+def case_unauthorized: qb.Plan = do {
+    let req: ont.QueryRequest = {
+        measures: [{id: TotalCapacity, subject: subj, input: 'None}],
+        dimensions: [],
+        filters: [],
+        ordering: [],
+        limit: 'None,
+    };
+    prepared.lower(req)
+};
+
+# ---- 3) 未知 dimension 能力 ----
+def case_unknown_dimension: qb.Plan = do {
+    let req: ont.QueryRequest = {
+        measures: [{id: SessionCount, subject: admin, input: 'None}],
+        dimensions: [{id: MissingDim, subject: admin, input: 'None}],
+        filters: [],
+        ordering: [],
+        limit: 'None,
+    };
+    prepared.lower(req)
+};
+
+# ---- 4) measure 输入种类不匹配（LongSessions 期望 Int）----
+def case_input_mismatch: qb.Plan = do {
+    let req: ont.QueryRequest = {
+        measures: [{id: LongSessions, subject: admin, input: 'String("60")}],
+        dimensions: [],
+        filters: [],
+        ordering: [],
+        limit: 'None,
+    };
+    prepared.lower(req)
+};
+
+# ---- 5) 无过滤 measure 收到意外输入 ----
+def case_unexpected_input: qb.Plan = do {
+    let req: ont.QueryRequest = {
+        measures: [{id: SessionCount, subject: admin, input: 'Int(1)}],
+        dimensions: [],
+        filters: [],
+        ordering: [],
+        limit: 'None,
+    };
+    prepared.lower(req)
+};
+
+# ---- 6) dimension 不接受输入 ----
+def case_dim_input: qb.Plan = do {
+    let req: ont.QueryRequest = {
+        measures: [{id: SessionCount, subject: admin, input: 'None}],
+        dimensions: [{id: Track, subject: admin, input: 'Int(1)}],
+        filters: [],
+        ordering: [],
+        limit: 'None,
+    };
+    prepared.lower(req)
+};
+
+# ---- 7) profile 覆盖：prepared_narrow 排除 'Gt/Ge/Le，过滤请求必须失败 ----
+def case_profile: qb.Plan = do {
+    let req: ont.QueryRequest = {
+        measures: [{id: LongSessions, subject: admin, input: 'Int(60)}],
+        dimensions: [],
+        filters: [],
+        ordering: [],
+        limit: 'None,
+    };
+    prepared_narrow.lower(req)
+};
+
+# ---- 7b) 派生反向 fan-out 链：RatingScore 维度在 Session 基点上只经
+#        派生 fan-out 可达（Session -> Feedback -> Response -> Rating）----
+def case_derived_fanout: qb.Plan = do {
+    let req: ont.QueryRequest = {
+        measures: [{id: SessionCount, subject: admin, input: 'None}],
+        dimensions: [{id: RatingScore, subject: admin, input: 'None}],
+        filters: [],
+        ordering: [],
+        limit: 'None,
+    };
+    prepared.lower(req)
+};
+
+# ---- 8) 筛选引用未知维度 ----
+def case_filter_unknown: qb.Plan = do {
+    let req: ont.QueryRequest = {
+        measures: [{id: SessionCount, subject: admin, input: 'None}],
+        dimensions: [],
+        filters: [{id: MissingDim, subject: admin, op: 'Eq, input: 'String("x")}],
+        ordering: [],
+        limit: 'None,
+    };
+    prepared.lower(req)
+};
+
+# ---- 9) 筛选输入种类不匹配（Track 声明 StringKind，提交 Int）----
+def case_filter_wrong_kind: qb.Plan = do {
+    let req: ont.QueryRequest = {
+        measures: [{id: SessionCount, subject: admin, input: 'None}],
+        dimensions: [],
+        filters: [{id: Track, subject: admin, op: 'Eq, input: 'Int(1)}],
+        ordering: [],
+        limit: 'None,
+    };
+    prepared.lower(req)
+};
+
+# ---- 10) 筛选维度只经 fan-out 可达（RatingScore）----
+def case_filter_fanout: qb.Plan = do {
+    let req: ont.QueryRequest = {
+        measures: [{id: SessionCount, subject: admin, input: 'None}],
+        dimensions: [],
+        filters: [{id: RatingScore, subject: admin, op: 'Ge, input: 'Int(3)}],
+        ordering: [],
+        limit: 'None,
+    };
+    prepared.lower(req)
+};
+
+# ---- 10b) 可分组但未声明筛选能力的维度必须拒绝 ----
+def case_filter_no_capability: qb.Plan = do {
+    let req: ont.QueryRequest = {
+        measures: [{id: SessionCount, subject: admin, input: 'None}],
+        dimensions: [{id: SessionTitle, subject: admin, input: 'None}],
+        filters: [{id: SessionTitle, subject: admin, op: 'Eq, input: 'String("x")}],
+        ordering: [],
+        limit: 'None,
+    };
+    prepared.lower(req)
+};
+
+# ---- 11) 排序引用未请求的 measure / dimension（按标签分别解析）----
+def case_order_unrequested_measure: qb.Plan = do {
+    let req: ont.QueryRequest = {
+        measures: [{id: SessionCount, subject: admin, input: 'None}],
+        dimensions: [{id: Track, subject: admin, input: 'None}],
+        filters: [],
+        ordering: [{target: 'Measure(Unrequested), direction: 'Asc}],
+        limit: 'None,
+    };
+    prepared.lower(req)
+};
+
+def case_order_unrequested_dimension: qb.Plan = do {
+    let req: ont.QueryRequest = {
+        measures: [{id: SessionCount, subject: admin, input: 'None}],
+        dimensions: [{id: Track, subject: admin, input: 'None}],
+        filters: [],
+        ordering: [{target: 'Dimension(Unrequested), direction: 'Asc}],
+        limit: 'None,
+    };
+    prepared.lower(req)
+};
+
+# ---- 12) limit 非正整数（0 与负数）----
+def case_limit_zero: qb.Plan = do {
+    let req: ont.QueryRequest = {
+        measures: [{id: SessionCount, subject: admin, input: 'None}],
+        dimensions: [],
+        filters: [],
+        ordering: [],
+        limit: 'Some(0),
+    };
+    prepared.lower(req)
+};
+
+def case_limit_negative: qb.Plan = do {
+    let req: ont.QueryRequest = {
+        measures: [{id: SessionCount, subject: admin, input: 'None}],
+        dimensions: [],
+        filters: [],
+        ordering: [],
+        limit: 'Some(-3),
+    };
+    prepared.lower(req)
+};
+
+# ---------------------------------------------------------------------------
+# 合成知识：grain 冲突（两个 measure 在不同基点实体）
+# ---------------------------------------------------------------------------
+
+type CountA = struct {};
+type CountB = struct {};
+
+@ont.source("table_a", "a")
+@ont.entity_measure(CountA, "CountA", 'Count)
+type EntA = struct {
+    @ont.column("id_a") @ont.key
+    id: Int,
+};
+
+@ont.source("table_b", "b")
+@ont.entity_measure(CountB, "CountB", 'Count)
+type EntB = struct {
+    @ont.column("id_b") @ont.key
+    id: Int,
+};
+
+def authorize_all: Fn(ont.Subject, Type) -> Bool = fn(s, id) { 'True };
+
+def prepared_synth: ont.PreparedKnowledge =
+    ont.prepare_root("synth-v1", qb.standard_profile, [
+        ont.collect_entity(EntA),
+        ont.collect_entity(EntB),
+    ], authorize_all);
+
+# ---- 13) measure grain 冲突 ----
+def case_grain: qb.Plan = do {
+    let req: ont.QueryRequest = {
+        measures: [
+            {id: CountA, subject: admin, input: 'None},
+            {id: CountB, subject: admin, input: 'None},
+        ],
+        dimensions: [],
+        filters: [],
+        ordering: [],
+        limit: 'None,
+    };
+    prepared_synth.lower(req)
+};
+
+# ---------------------------------------------------------------------------
+# 合成知识：fan-out 关系（维度实体只能经 fan-out 到达 -> 不安全，必须失败）
+# ---------------------------------------------------------------------------
+
+type CountX = struct {};
+type FanDim = struct {};
+
+@ont.source("table_x", "x")
+@ont.entity_measure(CountX, "CountX", 'Count)
+type EntX = struct {
+    @ont.column("id_x") @ont.key
+    id: Int,
+    @ont.column("y_id") @ont.relation(EntY, 'FanOut)
+    y_id: Int,
+};
+
+@ont.source("table_y", "y")
+type EntY = struct {
+    @ont.column("id_y") @ont.key
+    id: Int,
+    @ont.column("city") @ont.dimension(FanDim, "FanDim")
+    city: String,
+};
+
+def prepared_fan: ont.PreparedKnowledge =
+    ont.prepare_root("fan-v1", qb.standard_profile, [
+        ont.collect_entity(EntX),
+        ont.collect_entity(EntY),
+    ], authorize_all);
+
+# ---- 14) 维度目标仅经 fan-out 可达 ----
+def case_fanout: qb.Plan = do {
+    let req: ont.QueryRequest = {
+        measures: [{id: CountX, subject: admin, input: 'None}],
+        dimensions: [{id: FanDim, subject: admin, input: 'None}],
+        filters: [],
+        ordering: [],
+        limit: 'None,
+    };
+    prepared_fan.lower(req)
+};
+
+# ---------------------------------------------------------------------------
+# output：clean 根可以算出，但任何 error 都会阻止 Entry effect 发布
+# ---------------------------------------------------------------------------
+
+export def output: String = "invalid: no Plan/Query should be published";

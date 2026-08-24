@@ -1,0 +1,157 @@
+# ontology/src/example.telora
+# 虚构的小型 EnterpriseKnowledge：conference analytics（非物流领域）。
+# 展示如何以 nominal entity types + typed properties 表达知识，并装配出
+# prepared `Fn(QueryRequest) -> qb.Plan`。
+
+import "@src/ontology.telora" as ont;
+import "query-builder/lib.telora" as qb;
+
+# ---------------------------------------------------------------------------
+# 能力 TypeId（名义身份；alias 只是 SQL 渲染名）
+# ---------------------------------------------------------------------------
+
+# measures
+type SessionCount = struct {};
+type TotalCapacity = struct {};
+type AvgDuration = struct {};
+type MaxCapacity = struct {};
+type LongSessions = struct {};
+
+# dimensions
+type Track = struct {};
+type CreatedMonth = struct {};
+type SpeakerOrg = struct {};
+type VenueCity = struct {};
+type RatingScore = struct {};
+type SessionTitle = struct {};
+
+# ---------------------------------------------------------------------------
+# 实体（声明顺序：被 @relation 引用的实体在前）
+# ---------------------------------------------------------------------------
+
+@ont.source("conference_speakers", "sp")
+type Speaker = struct {
+    @ont.column("speaker_id") @ont.key
+    id: Int,
+    @ont.column("name")
+    name: String,
+    @ont.column("org") @ont.dimension_typed(SpeakerOrg, "SpeakerOrg", 'StringKind)
+    org: String,
+};
+
+@ont.source("conference_venues", "v")
+type Venue = struct {
+    @ont.column("venue_id") @ont.key
+    id: Int,
+    @ont.column("name")
+    name: String,
+    @ont.column("city") @ont.dimension_typed(VenueCity, "VenueCity", 'StringKind)
+    city: String,
+};
+
+@ont.source("conference_sessions", "s")
+@ont.entity_measure(SessionCount, "SessionCount", 'Count)
+type Session = struct {
+    @ont.column("session_id") @ont.key
+    id: Int,
+    @ont.column("title") @ont.dimension(SessionTitle, "SessionTitle")
+    title: String,
+    @ont.column("track") @ont.dimension_typed(Track, "Track", 'StringKind)
+    track: String,
+    @ont.column("speaker_id") @ont.relation(Speaker, 'Safe)
+    speaker_id: Int,
+    @ont.column("venue_id") @ont.relation(Venue, 'Safe)
+    venue_id: Int,
+    @ont.column("duration_min") @ont.measure(AvgDuration, "AvgDuration", 'Avg) @ont.measure_filtered(LongSessions, "LongSessions", 'Count, 'Gt, 'IntKind)
+    duration_min: Int,
+    @ont.column("capacity") @ont.measure(TotalCapacity, "TotalCapacity", 'Sum) @ont.measure(MaxCapacity, "MaxCapacity", 'Max)
+    capacity: Int,
+    @ont.column("created_at") @ont.computed_dimension_typed(CreatedMonth, "CreatedMonth", 'Substr, [1, 7], 'StringKind)
+    created_at: String,
+};
+
+# ---------------------------------------------------------------------------
+# 反向 fan-out 链示例（非物流虚构域）：
+# Feedback.session_id -> Session.id 是 safe child->parent FK 边；preparation 自动
+# 派生反向 Session -> Feedback 为 fan-out（仅用于 reachability 分类），并继续
+# 经 Feedback -> Response（safe）、Response -> Rating（safe）识别
+# Session -> Feedback -> Response -> Rating 只经 fan-out 可达（RatingScore
+# 维度在 Session 基点上被归类为 only-via-fan-out，lowering 拒绝）。
+# ---------------------------------------------------------------------------
+
+@ont.source("conference_feedback", "fb")
+type Feedback = struct {
+    @ont.column("feedback_id") @ont.key
+    id: Int,
+    @ont.column("session_id") @ont.relation(Session, 'Safe)
+    session_id: Int,
+    @ont.column("comment")
+    comment: String,
+};
+
+@ont.source("conference_responses", "r")
+type Response = struct {
+    @ont.column("response_id") @ont.key
+    id: Int,
+    @ont.column("feedback_id") @ont.relation(Feedback, 'Safe)
+    feedback_id: Int,
+    @ont.column("answer")
+    answer: String,
+};
+
+@ont.source("conference_ratings", "rt")
+type Rating = struct {
+    @ont.column("rating_id") @ont.key
+    id: Int,
+    @ont.column("response_id") @ont.relation(Response, 'Safe)
+    response_id: Int,
+    @ont.column("score") @ont.dimension_typed(RatingScore, "RatingScore", 'IntKind)
+    score: Int,
+};
+
+# ---------------------------------------------------------------------------
+# 授权规则
+# ---------------------------------------------------------------------------
+
+# admin 可访问全部能力；analyst 不可访问 TotalCapacity/MaxCapacity；
+# 其他角色全部拒绝。subject 原样进入 fail! 诊断。
+def authorize: Fn(ont.Subject, Type) -> Bool = fn(subject, id) {
+    if subject.role == "admin" { 'True }
+    else if subject.role == "analyst" {
+        if id == TotalCapacity { 'False }
+        else if id == MaxCapacity { 'False }
+        else { 'True }
+    }
+    else { 'False }
+};
+
+# ---------------------------------------------------------------------------
+# 装配（一次性准备；prepared 与 prepared_narrow 是跨模块复用的同一份 payload）
+# ---------------------------------------------------------------------------
+
+export def prepared: ont.PreparedKnowledge =
+    ont.prepare_root("conference-ontology-v1", qb.standard_profile, [
+        ont.collect_entity(Session),
+        ont.collect_entity(Speaker),
+        ont.collect_entity(Venue),
+        ont.collect_entity(Feedback),
+        ont.collect_entity(Response),
+        ont.collect_entity(Rating),
+    ], authorize);
+
+# 更窄 profile：排除 'Gt，用于验证 profile 覆盖（带过滤的请求必须失败）
+export def prepared_narrow: ont.PreparedKnowledge =
+    ont.prepare_root("conference-ontology-v1", qb.with_scalar_functions(qb.standard_profile, [
+        'Eq, 'Ne, 'And, 'Or, 'Not,
+        'Abs, 'Round, 'Floor, 'Ceil,
+        'Lower, 'Upper, 'Length, 'Trim, 'Substr, 'Coalesce,
+    ]), [
+        ont.collect_entity(Session),
+        ont.collect_entity(Speaker),
+        ont.collect_entity(Venue),
+        ont.collect_entity(Feedback),
+        ont.collect_entity(Response),
+        ont.collect_entity(Rating),
+    ], authorize);
+
+export { Session, Speaker, Venue, Feedback, Response, Rating, SessionCount, TotalCapacity, AvgDuration, MaxCapacity, LongSessions, Track, CreatedMonth, SpeakerOrg, VenueCity, RatingScore, SessionTitle };

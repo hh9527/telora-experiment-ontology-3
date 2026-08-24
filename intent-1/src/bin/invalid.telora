@@ -1,0 +1,10 @@
+import "ent-1/query.telora" as query;
+import "@src/request.telora" as request;
+
+# 非法意图：统计已创建订单数，并按所含商品的商品类别分组。
+# 忠实保留公共词汇组合（OrdersCreated + ProductCategory），不替换维度、不改变 grain。
+# 公共模型应整体拒绝该组合：lower 失败、不产生 SQL/Query；本入口必须失败且无 output。
+export def output: String = do {
+    let lowered = query.lower(request.invalid_request);
+    lowered.sql
+};

@@ -1,0 +1,70 @@
+# ent-1/src/bin/invalid.telora
+# 非法场景：OrdersCreated 按 ProductCategory（从 Order grain 只经 fan-out 可达）
+# 与 DeliveryException（封闭 dimension vocabulary，无 capability）分组。
+# 必须整体失败：不发布任何部分 Plan，不产生 SQL。
+#
+# 三个 export 根分别覆盖：组合非法请求、单独 fan-out 非法、单独无 capability 非法。
+# 用 `run invalid --best-effort` 运行以扩大诊断覆盖；任一失败都会使本轮命令
+# 非零退出且不产生任何 Entry effect（没有 output）。
+
+import "@src/model.telora" as model;
+import "ontology/ontology.telora" as ont;
+import "query-builder/lib.telora" as qb;
+
+def subject: ont.Subject = {tenant: "logistics", role: "analyst"};
+
+# DOMAIN 指定的非法场景：OrdersCreated 按 ProductCategory 和 DeliveryException 分组。
+def combined_illegal_request: ont.QueryRequest = {
+    measures: [
+        {id: model.OrdersCreated, subject: subject, input: 'None},
+    ],
+    dimensions: [
+        {id: model.ProductCategory, subject: subject, input: 'None},
+        {id: model.DeliveryException, subject: subject, input: 'None},
+    ],
+    filters: [],
+    ordering: [],
+    limit: 'None,
+};
+
+# 只经 fan-out 可达的维度：ProductCategory（Category 从 Order 基点不可安全到达）。
+def fanout_illegal_request: ont.QueryRequest = {
+    measures: [
+        {id: model.OrdersCreated, subject: subject, input: 'None},
+    ],
+    dimensions: [
+        {id: model.ProductCategory, subject: subject, input: 'None},
+    ],
+    filters: [],
+    ordering: [],
+    limit: 'None,
+};
+
+# 无 capability 的维度：DeliveryException 未获准，任何请求引用它都必须失败。
+def no_capability_illegal_request: ont.QueryRequest = {
+    measures: [
+        {id: model.OrdersCreated, subject: subject, input: 'None},
+    ],
+    dimensions: [
+        {id: model.DeliveryException, subject: subject, input: 'None},
+    ],
+    filters: [],
+    ordering: [],
+    limit: 'None,
+};
+
+export def output: String = do {
+    let plan: qb.Plan = model.prepared.lower(combined_illegal_request);
+    let query: qb.Query = qb.transform_sqlite(plan, model.prepared.profile);
+    "unexpected success: combined illegal request lowered"
+};
+
+export def fanout_failure: String = do {
+    let plan: qb.Plan = model.prepared.lower(fanout_illegal_request);
+    "unexpected fanout success"
+};
+
+export def no_capability_failure: String = do {
+    let plan: qb.Plan = model.prepared.lower(no_capability_illegal_request);
+    "unexpected no-capability success"
+};

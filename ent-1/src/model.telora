@@ -1,0 +1,185 @@
+# ent-1/src/model.telora
+# 私有 EnterpriseKnowledge：物流履约分析（logistics-ontology-v1）
+# 依据 ent-1/DOMAIN.md（含更新后的值筛选、排序与 Top N 要求），使用 ontology
+# eDSL（ontology/ontology.telora）与 QueryBuilder（query-builder/lib.telora）
+# 公共交付建立。
+#
+# 设计要点：
+# - 能力（measure/dimension）是 nominal 空 Struct TypeId；DeliveryException 属于
+#   封闭 dimension vocabulary 但未获准 capability：声明 TypeId 但不接线任何维度，
+#   请求引用它将以未知能力失败。
+# - 实体用 @ont.source/@ont.column/@ont.key/@ont.relation 表达结构化物理 mapping
+#   （源表、目标实体 key、FK 列），不产生预渲染 SQL。
+# - OrdersCreated 用字段级 @ont.measure 挂在 Order.id 上，精确表达 COUNT(orders.id)。
+# - 筛选能力：OrderMonth（computed_dimension_typed）、CustomerTier/OriginRegion/
+#   ProductCategory（dimension_typed）为 'StringKind；CarrierName/ServiceName 为
+#   普通 dimension（无筛选能力，筛选会原子失败）。
+# - OrderMonth 筛选复用规范表达式 substr(orders.created_at, 1, 7)，内部字面量与
+#   筛选值都进入 bindings。
+# - PlanProfile 按能力收紧：Inner join、Count、Substr/Eq/Ge/Le/And、group by、
+#   filter、ordering、limit；distinct 关闭。
+
+import "ontology/ontology.telora" as ont;
+import "query-builder/lib.telora" as qb;
+
+# ---------- capability vocabulary（nominal TypeIds） ----------
+
+type OrdersCreated = struct {};
+type DeliveredPackages = struct {};
+type UnitsShipped = struct {};
+
+type OrderMonth = struct {};
+type CustomerTier = struct {};
+type OriginRegion = struct {};
+type CarrierName = struct {};
+type ServiceName = struct {};
+type ProductCategory = struct {};
+
+# DeliveryException：封闭 dimension vocabulary 成员，但没有获准 capability。
+# 故意不接线任何 @ont.dimension/@ont.measure；请求引用它以未知能力失败。
+type DeliveryException = struct {};
+
+# ---------- entity types with typed properties ----------
+
+@ont.source("customers", "c")
+type Customer = struct {
+    @ont.column("id") @ont.key
+    id: Int,
+    @ont.column("tier") @ont.dimension_typed(CustomerTier, "customer_tier", 'StringKind)
+    tier: String,
+};
+
+@ont.source("regions", "r")
+type Region = struct {
+    @ont.column("id") @ont.key
+    id: Int,
+    @ont.column("name") @ont.dimension_typed(OriginRegion, "origin_region", 'StringKind)
+    name: String,
+};
+
+@ont.source("warehouses", "w")
+type Warehouse = struct {
+    @ont.column("id") @ont.key
+    id: Int,
+    @ont.column("region_id") @ont.relation(Region, 'Safe)
+    region_id: Int,
+};
+
+@ont.source("carriers", "ca")
+type Carrier = struct {
+    @ont.column("id") @ont.key
+    id: Int,
+    @ont.column("name") @ont.dimension(CarrierName, "carrier_name")
+    name: String,
+};
+
+@ont.source("service_levels", "sl")
+type ServiceLevel = struct {
+    @ont.column("id") @ont.key
+    id: Int,
+    @ont.column("name") @ont.dimension(ServiceName, "service_name")
+    name: String,
+};
+
+@ont.source("orders", "o")
+type Order = struct {
+    @ont.column("id") @ont.key @ont.measure(OrdersCreated, "orders_created", 'Count)
+    id: Int,
+    @ont.column("created_at") @ont.computed_dimension_typed(OrderMonth, "order_month", 'Substr, [1, 7], 'StringKind)
+    created_at: String,
+    @ont.column("customer_id") @ont.relation(Customer, 'Safe)
+    customer_id: Int,
+    @ont.column("warehouse_id") @ont.relation(Warehouse, 'Safe)
+    warehouse_id: Int,
+    @ont.column("carrier_id") @ont.relation(Carrier, 'Safe)
+    carrier_id: Int,
+    @ont.column("service_level_id") @ont.relation(ServiceLevel, 'Safe)
+    service_level_id: Int,
+};
+
+@ont.source("packages", "pkg")
+@ont.entity_measure(DeliveredPackages, "delivered_packages", 'Count)
+type Package = struct {
+    @ont.column("id") @ont.key
+    id: Int,
+    @ont.column("order_id") @ont.relation(Order, 'Safe)
+    order_id: Int,
+};
+
+@ont.source("package_items", "pi")
+@ont.entity_measure(UnitsShipped, "units_shipped", 'Count)
+type PackageItem = struct {
+    @ont.column("id") @ont.key
+    id: Int,
+    @ont.column("package_id") @ont.relation(Package, 'Safe)
+    package_id: Int,
+    @ont.column("product_id") @ont.relation(Product, 'Safe)
+    product_id: Int,
+};
+
+@ont.source("products", "pr")
+type Product = struct {
+    @ont.column("id") @ont.key
+    id: Int,
+    @ont.column("category_id") @ont.relation(Category, 'Safe)
+    category_id: Int,
+};
+
+@ont.source("categories", "cat")
+type Category = struct {
+    @ont.column("id") @ont.key
+    id: Int,
+    @ont.column("name") @ont.dimension_typed(ProductCategory, "product_category", 'StringKind)
+    name: String,
+};
+
+# ---------- PlanProfile（能力声明） ----------
+
+# 更新后的合法场景需要：Inner join、Count 聚合、Substr 标量、Eq/Ge/Le/And 筛选、
+# group by、ordering、limit。distinct 与其余标量/聚合关闭。
+export def logistics_profile: qb.PlanProfile = {
+    allow_joins: 'True,
+    join_kinds: ['Inner],
+    allow_filter: 'True,
+    allow_group_by: 'True,
+    allow_order_by: 'True,
+    allow_limit: 'True,
+    allow_distinct: 'False,
+    scalar_functions: ['Substr, 'Eq, 'Ge, 'Le, 'And],
+    aggregate_functions: ['Count],
+};
+
+# ---------- authorize 策略 ----------
+
+# DOMAIN 没有 tenant/role 授权要求：接受全部受信 subject（策略记入 NOTES.md）。
+export def authorize: Fn(ont.Subject, Type) -> Bool = fn(subject, id) {
+    'True
+};
+
+# ---------- 显式实体清单 + ontology root ----------
+
+export def prepared: ont.PreparedKnowledge =
+    ont.prepare_root("logistics-ontology-v1", logistics_profile, [
+        ont.collect_entity(Customer),
+        ont.collect_entity(Region),
+        ont.collect_entity(Warehouse),
+        ont.collect_entity(Carrier),
+        ont.collect_entity(ServiceLevel),
+        ont.collect_entity(Order),
+        ont.collect_entity(Package),
+        ont.collect_entity(PackageItem),
+        ont.collect_entity(Product),
+        ont.collect_entity(Category),
+    ], authorize);
+
+# ---------- exports ----------
+
+export {
+    # capability vocabulary
+    OrdersCreated, DeliveredPackages, UnitsShipped,
+    OrderMonth, CustomerTier, OriginRegion, CarrierName, ServiceName,
+    ProductCategory, DeliveryException,
+    # entity types
+    Customer, Region, Warehouse, Carrier, ServiceLevel,
+    Order, Package, PackageItem, Product, Category,
+};

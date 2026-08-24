@@ -42,7 +42,8 @@ prepared EnterpriseKnowledge + Request -> Plan -> Query
 - `ent-1/src/model.telora`：封闭 public vocabulary、nominal entity structs、字段/类型
   properties、显式 ontology root、PlanProfile，以及准备后的 EnterpriseKnowledge；
 - `ent-1/src/bin/main.telora`：合法 Request 得到完整 Plan 和 Query；
-- `ent-1/src/bin/verify.telora`：验证 Plan 覆盖、profile 约束和 Query 确定性；
+- `ent-1/src/bin/verify.telora`：验证 Plan 覆盖、领域筛选 capability、未投影筛选路径、
+  排序、Top N、非空 bindings、profile 约束和 Query 确定性；
 - `ent-1/src/bin/invalid.telora`：非法场景产生 Host 诊断且无 Plan/Query；
 - `ent-1/tests/logistics.telora`：公共契约检查；
 - `ent-1/UPSTREAM-FEEDBACK.md`：按 QueryBuilder/eDSL 分区记录具体使用摩擦；
@@ -58,11 +59,16 @@ prepared EnterpriseKnowledge + Request -> Plan -> Query
   隐藏意图的通用 typed Request，实际验证 facade 可加载、lowering 确定且结果可编码；
 - `ent-1/QUERY-DESIGNER-TUTORIAL.md`：不懂物理模型的查询设计者可独立使用的教程；
 - `ent-1/PUBLIC-QUERY-CONTRACT.md`：公共词汇、Request 形状、组合/grain/capability
-  规则、失败语义和 lowering 保证。
+  规则、筛选输入、排序/Top-N 约束、失败语义和 lowering 保证。
 
 不得修改 `ent-1/telora-deps.json`。不得复制共享算法、定义替代 Plan、用任意 builder
 手工组装 Plan、使用预渲染 SQL、平行 entity/attribute/relation 事实目录或 String 语义
 身份。公共边界不得使用 `Any`/`Dyn` 擦除类型。
+
+公共 Request 必须让查询设计者表达 DOMAIN 授权的 `OrderMonth`、`CustomerTier`、
+`OriginRegion`、`ProductCategory` 有类型筛选，以及只引用已请求投影的排序和正整数
+Top N。公共 JSON/codec 形状必须可由下游直接使用；不能要求下游提交 TypeId、物理
+表达式或 QueryBuilder 节点。
 
 公共查询面必须从私有 ontology root 的已发布 property 捕获 prepared lowering，不能
 手工维护第二份领域知识。公共

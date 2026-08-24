@@ -1,0 +1,421 @@
+# ontology/src/bin/verify.telora
+# 验证：property fold、请求覆盖、关系选择、profile 覆盖、重复 lowering 确定性、
+# 跨模块 prepared behavior、图算法（安全路径/可达性分类）。
+# 任一断言失败都会 fail!，使 run verify 非零退出且不发布 output。
+
+import "@src/ontology.telora" as ont;
+import "@src/example.telora" { prepared, Session, Feedback, Response, Rating, RatingScore, SessionCount, TotalCapacity, MaxCapacity, LongSessions, Track, CreatedMonth, SpeakerOrg, VenueCity };
+import "@src/knowledge_consumer.telora" { consume };
+import "query-builder/lib.telora" as qb;
+import "std/array" as array;
+import "std/string" as string;
+
+def subj: ont.Subject = {tenant: "verify", role: "admin"};
+
+def req_small: ont.QueryRequest = {
+    measures: [{id: SessionCount, subject: subj, input: 'None}],
+    dimensions: [{id: Track, subject: subj, input: 'None}],
+    filters: [],
+    ordering: [],
+    limit: 'None,
+};
+
+def req_org: ont.QueryRequest = {
+    measures: [{id: SessionCount, subject: subj, input: 'None}],
+    dimensions: [
+        {id: SpeakerOrg, subject: subj, input: 'None},
+        {id: VenueCity, subject: subj, input: 'None},
+    ],
+    filters: [],
+    ordering: [],
+    limit: 'None,
+};
+
+def req_filtered: ont.QueryRequest = {
+    measures: [{id: LongSessions, subject: subj, input: 'Int(60)}],
+    dimensions: [],
+    filters: [],
+    ordering: [],
+    limit: 'None,
+};
+
+def req_filters_eq: ont.QueryRequest = {
+    measures: [{id: SessionCount, subject: subj, input: 'None}],
+    dimensions: [{id: Track, subject: subj, input: 'None}],
+    filters: [{id: Track, subject: subj, op: 'Eq, input: 'String("AI")}],
+    ordering: [],
+    limit: 'None,
+};
+
+def req_filters_range: ont.QueryRequest = {
+    measures: [{id: SessionCount, subject: subj, input: 'None}],
+    dimensions: [{id: Track, subject: subj, input: 'None}],
+    filters: [
+        {id: CreatedMonth, subject: subj, op: 'Ge, input: 'String("2026-04")},
+        {id: CreatedMonth, subject: subj, op: 'Le, input: 'String("2026-06")},
+    ],
+    ordering: [],
+    limit: 'None,
+};
+
+def req_unprojected_filter: ont.QueryRequest = {
+    measures: [{id: SessionCount, subject: subj, input: 'None}],
+    dimensions: [{id: Track, subject: subj, input: 'None}],
+    filters: [{id: SpeakerOrg, subject: subj, op: 'Eq, input: 'String("Acme Inc")}],
+    ordering: [],
+    limit: 'None,
+};
+
+def req_ordered: ont.QueryRequest = {
+    measures: [{id: TotalCapacity, subject: subj, input: 'None}],
+    dimensions: [{id: Track, subject: subj, input: 'None}],
+    filters: [],
+    ordering: [
+        {target: 'Measure(TotalCapacity), direction: 'Desc},
+        {target: 'Dimension(Track), direction: 'Asc},
+    ],
+    limit: 'Some(5),
+};
+
+def req_computed_filter: ont.QueryRequest = {
+    measures: [{id: SessionCount, subject: subj, input: 'None}],
+    dimensions: [{id: CreatedMonth, subject: subj, input: 'None}],
+    filters: [
+        {id: CreatedMonth, subject: subj, op: 'Ge, input: 'String("2026-04")},
+        {id: CreatedMonth, subject: subj, op: 'Le, input: 'String("2026-06")},
+    ],
+    ordering: [],
+    limit: 'None,
+};
+
+# ---- check 1: property fold ----
+def field_by_name: Fn(ont.EntityFacts, String) -> Option(ont.FieldFacts) = fn(e, name) {
+    array.find(e.fields, fn(f) { f.name == name })
+};
+
+def check_fold: Bool = do {
+    let session_facts = match ont.find_entity(prepared.entities, Session) {
+        'Some(e) => e,
+        'None => fail!("verify: Session entity missing"),
+    };
+    let capacity = match field_by_name(session_facts, "capacity") {
+        'Some(f) => f,
+        'None => fail!("verify: capacity field missing"),
+    };
+    let duration = match field_by_name(session_facts, "duration_min") {
+        'Some(f) => f,
+        'None => fail!("verify: duration field missing"),
+    };
+    array.length(capacity.measures) == 2 &&
+    array.length(duration.measures) == 2 &&
+    array.length(session_facts.entity_measures) == 1 &&
+    array.length(capacity.dims) == 0 &&
+    array.length(prepared.measures) == 5 &&
+    array.length(prepared.dimensions) == 6
+};
+
+# ---- check 2: request coverage（无额外投影；每个请求项恰有一个投影）----
+def check_coverage: Bool = do {
+    let plan = prepared.lower(req_small);
+    array.length(plan.projections) == 2 &&
+    array.length(plan.joins) == 0 &&
+    array.length(plan.group_by) == 1 &&
+    array.length(plan.ordering) == 0
+};
+
+# ---- check 3: relation selection（路径展开为 Inner join；共享边去重）----
+def check_relations: Bool = do {
+    let plan = prepared.lower(req_org);
+    let ok_count = array.length(plan.joins) == 2;
+    let sp_ok = match array.get(plan.joins, 0) {
+        'Some(j) => j.right.alias.text == "sp",
+        'None => 'False,
+    };
+    let v_ok = match array.get(plan.joins, 1) {
+        'Some(j) => j.right.alias.text == "v",
+        'None => 'False,
+    };
+    ok_count && sp_ok && v_ok
+};
+
+# ---- check 4: profile 覆盖（lowering 产出的 Plan 必须通过 profile 验证）----
+def check_profile: Bool = do {
+    let plan = prepared.lower(req_org);
+    match qb.validate(plan, prepared.profile) {
+        'Ok(_) => 'True,
+        'Err(_) => 'False,
+    }
+};
+
+# ---- check 5: 重复 lowering 确定性（Plan 与 Query 都逐字节一致）----
+def check_determinism: Bool = do {
+    let p1 = prepared.lower(req_org);
+    let p2 = prepared.lower(req_org);
+    let q1 = qb.transform_sqlite(p1, prepared.profile);
+    let q2 = qb.transform_sqlite(p2, prepared.profile);
+    p1 == p2 && q1.sql == q2.sql
+};
+
+# ---- check 6: 跨模块 prepared behavior（consumer 与本地调用共享同一 closure）----
+def check_cross_module: Bool = do {
+    let p1 = prepared.lower(req_org);
+    let p2 = consume(req_org);
+    p1 == p2
+};
+
+# ---- check 7: 受控过滤（filter 输入 -> 绑定值；lit 不进入 SQL 文本）----
+def check_filter: Bool = do {
+    let plan = prepared.lower(req_filtered);
+    let has_filter = match plan.filter {
+        'Some(_) => 'True,
+        'None => 'False,
+    };
+    let query = qb.transform_sqlite(plan, prepared.profile);
+    let has_binding = array.any(query.bindings, fn(v) {
+        match v { 'Int(i) => i == 60, _ => 'False }
+    });
+    has_filter && has_binding
+};
+
+# ---- check 8: 图算法（安全路径 vs 可达性分类）----
+type NodeA = struct {};
+type NodeB = struct {};
+type NodeC = struct {};
+type NodeD = struct {};
+
+def rels_graph: Array(ont.RelationDesc) = [
+    {index: 0, from: NodeA, via_field: 0, target: NodeB, kind: 'Safe},
+    {index: 1, from: NodeA, via_field: 0, target: NodeC, kind: 'Safe},
+    {index: 2, from: NodeB, via_field: 0, target: NodeD, kind: 'FanOut},
+];
+
+def check_graph: Bool = do {
+    let paths = ont.select_paths(rels_graph, NodeA);
+    let reach = ont.reach_entities(rels_graph, NodeA);
+    let path_ok = array.length(paths) == 2;
+    let reach_ok = array.length(reach) == 3;
+    let b_path = match array.find(paths, fn(p) { p.target == NodeB }) {
+        'Some(p) => p.edges == [0],
+        'None => 'False,
+    };
+    let c_path = match array.find(paths, fn(p) { p.target == NodeC }) {
+        'Some(p) => p.edges == [1],
+        'None => 'False,
+    };
+    path_ok && reach_ok && b_path && c_path
+};
+
+# ---- check 9: 路径字典序（先到先得 + 目录索引序）----
+def rels_order: Array(ont.RelationDesc) = [
+    {index: 0, from: NodeA, via_field: 0, target: NodeB, kind: 'Safe},
+    {index: 1, from: NodeA, via_field: 0, target: NodeC, kind: 'Safe},
+    {index: 2, from: NodeB, via_field: 0, target: NodeD, kind: 'Safe},
+];
+
+def check_path_order: Bool = do {
+    let paths = ont.select_paths(rels_order, NodeA);
+    let d_path = match array.find(paths, fn(p) { p.target == NodeD }) {
+        'Some(p) => p.edges,
+        'None => [],
+    };
+    d_path == [0, 2]
+};
+
+# ---- check 10: 派生反向 fan-out 边（仅用于 reachability，不进 safe path）----
+def rels_chain: Array(ont.RelationDesc) = [
+    {index: 0, from: NodeB, via_field: 0, target: NodeA, kind: 'Safe},
+    {index: 1, from: NodeC, via_field: 0, target: NodeB, kind: 'Safe},
+];
+
+def check_derived: Bool = do {
+    let all = ont.add_derived_fanout(rels_chain);
+    let derived_ok = array.length(all) == 4;
+    let derived_edge = match array.get(all, 2) {
+        'Some(r) => r.from == NodeA && r.target == NodeB && r.kind == 'FanOut,
+        'None => 'False,
+    };
+    let paths = ont.select_paths(all, NodeA);
+    let reach = ont.reach_entities(all, NodeA);
+    let path_ok = array.length(paths) == 0;
+    let reach_ok = array.length(reach) == 2;
+    derived_ok && derived_edge && path_ok && reach_ok
+};
+
+# ---- check 11: 示例反向 fan-out 链（Session -> Feedback -> Response -> Rating）----
+def check_reverse_chain: Bool = do {
+    let base_paths = match ont.find_base_paths(prepared.base_paths, Session) {
+        'Some(b) => b,
+        'None => fail!("verify: no base paths for Session"),
+    };
+    let reach = match array.find(prepared.reach, fn(r) { r.base == Session }) {
+        'Some(r) => r,
+        'None => fail!("verify: no reach info for Session"),
+    };
+    let safe_has_feedback = array.any(base_paths.paths, fn(p) { p.target == Feedback });
+    let safe_has_rating = array.any(base_paths.paths, fn(p) { p.target == Rating });
+    let reach_has_feedback = array.any(reach.entities, fn(t) { t == Feedback });
+    let reach_has_response = array.any(reach.entities, fn(t) { t == Response });
+    let reach_has_rating = array.any(reach.entities, fn(t) { t == Rating });
+    let plan = prepared.lower(req_small);
+    let no_feedback_join = !array.any(plan.joins, fn(j) { j.right.alias.text == "fb" });
+    !safe_has_feedback && !safe_has_rating && reach_has_feedback && reach_has_response && reach_has_rating && no_feedback_join
+};
+
+# ---- check 12: 有类型等值筛选（Eq；值进入 bindings）----
+def check_filters_eq: Bool = do {
+    let plan = prepared.lower(req_filters_eq);
+    let has_filter = match plan.filter {
+        'Some(_) => 'True,
+        'None => 'False,
+    };
+    let query = qb.transform_sqlite(plan, prepared.profile);
+    let has_ai = array.any(query.bindings, fn(v) {
+        match v { 'String(s) => s == "AI", _ => 'False }
+    });
+    has_filter && has_ai
+};
+
+# ---- check 13: 范围筛选（同一维度 Ge + Le，按请求顺序 And，bindings 有序）----
+def check_filters_range: Bool = do {
+    let plan = prepared.lower(req_filters_range);
+    let has_filter = match plan.filter {
+        'Some(_) => 'True,
+        'None => 'False,
+    };
+    let query = qb.transform_sqlite(plan, prepared.profile);
+    let apr = match array.find(query.bindings, fn(v) {
+        match v { 'String(s) => s == "2026-04", _ => 'False }
+    }) {
+        'Some(_) => 'True,
+        'None => 'False,
+    };
+    let jun = match array.find(query.bindings, fn(v) {
+        match v { 'String(s) => s == "2026-06", _ => 'False }
+    }) {
+        'Some(_) => 'True,
+        'None => 'False,
+    };
+    let apr_idx = match array.find(array.enumerate(query.bindings), fn(p) {
+        match p.1 { 'String(s) => s == "2026-04", _ => 'False }
+    }) {
+        'Some(p) => p.0,
+        'None => -1,
+    };
+    let jun_idx = match array.find(array.enumerate(query.bindings), fn(p) {
+        match p.1 { 'String(s) => s == "2026-06", _ => 'False }
+    }) {
+        'Some(p) => p.0,
+        'None => -1,
+    };
+    has_filter && apr && jun && apr_idx < jun_idx
+};
+
+# ---- check 14: 未投影筛选维度（SpeakerOrg 不在 projections/group_by，但路径并入 join）----
+def check_unprojected_filter: Bool = do {
+    let plan = prepared.lower(req_unprojected_filter);
+    let proj_ok = array.length(plan.projections) == 2;
+    let group_ok = array.length(plan.group_by) == 1;
+    let sp_join = array.any(plan.joins, fn(j) { j.right.alias.text == "sp" });
+    let filter_ok = match plan.filter {
+        'Some(_) => 'True,
+        'None => 'False,
+    };
+    let query = qb.transform_sqlite(plan, prepared.profile);
+    let has_org = array.any(query.bindings, fn(v) {
+        match v { 'String(s) => s == "Acme Inc", _ => 'False }
+    });
+    proj_ok && group_ok && sp_join && filter_ok && has_org
+};
+
+# ---- check 15: 排序（指标降序 + 维度升序；只从已请求能力构造）----
+def check_ordering: Bool = do {
+    let plan = prepared.lower(req_ordered);
+    let len_ok = array.length(plan.ordering) == 2;
+    let first_ok = match array.get(plan.ordering, 0) {
+        'Some(o) => match o.expr {
+            'AggCall(_) => match o.direction { 'Desc => 'True, 'Asc => 'False },
+            _ => 'False,
+        },
+        'None => 'False,
+    };
+    let second_ok = match array.get(plan.ordering, 1) {
+        'Some(o) => match o.expr {
+            'Column(c) => c.column.text == "track" && match o.direction { 'Asc => 'True, 'Desc => 'False },
+            _ => 'False,
+        },
+        'None => 'False,
+    };
+    len_ok && first_ok && second_ok
+};
+
+# ---- check 16: Top N（正整数 limit -> Plan.limit -> LIMIT ? -> bindings）----
+def check_limit: Bool = do {
+    let plan = prepared.lower(req_ordered);
+    let limit_ok = match plan.limit {
+        'Some(n) => n == 5,
+        'None => 'False,
+    };
+    let query = qb.transform_sqlite(plan, prepared.profile);
+    let has5 = array.any(query.bindings, fn(v) {
+        match v { 'Int(i) => i == 5, _ => 'False }
+    });
+    limit_ok && has5
+};
+
+# ---- check 17: computed 维度筛选（筛选复用 computed 规范表达式；内部字面量
+#     与月份值按占位符顺序进入 bindings）----
+def first_idx: Fn(Array(qb.Val), Fn(qb.Val) -> Bool) -> Int = fn(vals, pred) {
+    match array.find(array.enumerate(vals), fn(p) { pred(p.1) }) {
+        'Some(p) => p.0,
+        'None => -1,
+    }
+};
+
+def check_computed_filter: Bool = do {
+    let plan = prepared.lower(req_computed_filter);
+    let query = qb.transform_sqlite(plan, prepared.profile);
+    let sql_ok = string.contains(query.sql, "substr(s.created_at, ?, ?) >=") &&
+                 string.contains(query.sql, "substr(s.created_at, ?, ?) <=");
+    let apr_idx = first_idx(query.bindings, fn(v) {
+        match v { 'String(s) => s == "2026-04", _ => 'False }
+    });
+    let jun_idx = first_idx(query.bindings, fn(v) {
+        match v { 'String(s) => s == "2026-06", _ => 'False }
+    });
+    let first_one = first_idx(query.bindings, fn(v) {
+        match v { 'Int(i) => i == 1, _ => 'False }
+    });
+    let has7 = array.any(query.bindings, fn(v) {
+        match v { 'Int(i) => i == 7, _ => 'False }
+    });
+    sql_ok && has7 && first_one >= 0 && first_one < apr_idx && apr_idx < jun_idx
+};
+
+def summary: String = do {
+    let plan = prepared.lower(req_org);
+    let query = qb.transform_sqlite(plan, prepared.profile);
+    `checks=17 ok; measures=\{array.length(prepared.measures)}; dimensions=\{array.length(prepared.dimensions)}; relations=\{array.length(prepared.relations)}; base_paths=\{array.length(prepared.base_paths)}; sql=\{query.sql}`
+};
+
+export def output: String = do {
+    let checks = [
+        check_fold,
+        check_coverage,
+        check_relations,
+        check_profile,
+        check_determinism,
+        check_cross_module,
+        check_filter,
+        check_graph,
+        check_path_order,
+        check_derived,
+        check_reverse_chain,
+        check_filters_eq,
+        check_filters_range,
+        check_unprojected_filter,
+        check_ordering,
+        check_limit,
+        check_computed_filter,
+    ];
+    if array.all(checks, fn(c) { c }) { summary } else { fail!("verify: some checks failed", checks) }
+};

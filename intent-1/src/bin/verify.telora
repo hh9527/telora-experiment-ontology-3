@@ -1,0 +1,32 @@
+import "ent-1/query.telora" as query;
+import "std/array" as array;
+import "std/codec" as codec;
+import "std/json" as json;
+import "std/result" as result;
+import "std/string" as string;
+import "std/value" { Value };
+import "@src/request.telora" as request;
+
+# 确定性：同一 Request 重复 lowering 必须逐字节相同（sql 与 bindings 均一致）。
+def check_deterministic: Bool = do {
+    let first = query.lower(request.legal_request);
+    let second = query.lower(request.legal_request);
+    if first.sql == second.sql && first.bindings == second.bindings { 'True }
+    else { fail!("determinism violated: repeated lower of the same Request differs", first, second) }
+};
+
+# 参数化契约：sql 中只有 `?` 占位符，且占位符数量等于 bindings 长度。
+def check_parameterized: Bool = do {
+    let lowered = query.lower(request.legal_request);
+    let placeholders = array.length(string.split(lowered.sql, "?")) - 1;
+    let bound = array.length(lowered.bindings);
+    if placeholders == bound { 'True }
+    else { fail!("parameterization violated: sql placeholder count != bindings length", lowered) }
+};
+
+export def output: String = do {
+    let verified = check_deterministic && check_parameterized;
+    let label = if verified { "ok" } else { "failed" };
+    let encoded = codec.encode(Value, query.lower(request.legal_request)) |> result.unwrap;
+    `verify \{label}: \{json.stringify(encoded)}`
+};

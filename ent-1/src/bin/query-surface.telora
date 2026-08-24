@@ -1,0 +1,77 @@
+# ent-1/src/bin/query-surface.telora
+# 公共查询面演示/验证：使用不针对任何隐藏意图的通用 typed Request，实际验证
+# facade 可加载、lowering 确定、结果可编码、请求可经 JSON/codec 往返。
+#
+# 通用请求（业务词汇组合，非隐藏意图的答案）：
+#   A. OrdersCreated 按 CarrierName、ServiceName 分组，筛选 OrderMonth >= 2026-01，
+#      按 CarrierName 升序，取前 5          （order grain + 筛选/排序/Top N）
+#   B. DeliveredPackages 按 ServiceName 分组 （package grain）
+#   C. UnitsShipped 按 ProductCategory 分组，筛选 ProductCategory = Electronics，
+#      取前 3                                 （item grain + 筛选 + Top N）
+
+import "@src/query.telora" as query;
+import "query-builder/lib.telora" as qb;
+import "std/array" as array;
+import "std/codec" as codec;
+import "std/json" as json;
+import "std/result" as result;
+import "std/value" { Value };
+
+def subject: query.Subject = {tenant: "logistics", role: "analyst"};
+
+def request_a: query.QueryRequest = {
+    measures: [{id: 'OrdersCreated, subject: subject, input: 'None}],
+    dimensions: [
+        {id: 'CarrierName, subject: subject, input: 'None},
+        {id: 'ServiceName, subject: subject, input: 'None},
+    ],
+    filters: [
+        {id: 'OrderMonth, subject: subject, op: 'Ge, input: 'String("2026-01")},
+    ],
+    ordering: [
+        {target: 'Dimension('CarrierName), direction: 'Asc},
+    ],
+    limit: 'Some(5),
+};
+
+def request_b: query.QueryRequest = {
+    measures: [{id: 'DeliveredPackages, subject: subject, input: 'None}],
+    dimensions: [
+        {id: 'ServiceName, subject: subject, input: 'None},
+    ],
+    filters: [],
+    ordering: [],
+    limit: 'None,
+};
+
+def request_c: query.QueryRequest = {
+    measures: [{id: 'UnitsShipped, subject: subject, input: 'None}],
+    dimensions: [
+        {id: 'ProductCategory, subject: subject, input: 'None},
+    ],
+    filters: [
+        {id: 'ProductCategory, subject: subject, op: 'Eq, input: 'String("Electronics")},
+    ],
+    ordering: [],
+    limit: 'Some(3),
+};
+
+def bool_text: Fn(Bool) -> String = fn(value) {
+    if value { "true" } else { "false" }
+};
+
+export def output: String = do {
+    let q_a1: qb.Query = query.lower(request_a);
+    let q_a2: qb.Query = query.lower(request_a);
+    let q_b: qb.Query = query.lower(request_b);
+    let q_c: qb.Query = query.lower(request_c);
+    let deterministic: Bool = q_a1 == q_a2;
+    # JSON/codec 直接可用：请求编码 -> stringify -> 解码回同一请求，lower 结果一致
+    let encoded_req: Value = codec.encode(Value, request_a) |> result.unwrap;
+    let text: String = json.stringify(encoded_req);
+    let decoded: query.QueryRequest = json.decode(query.QueryRequest, text) |> result.unwrap;
+    let roundtrip: Bool = q_a1 == query.lower(decoded);
+    let encoded_query: Value = codec.encode(Value, q_a1) |> result.unwrap;
+    let query_text: String = json.stringify(encoded_query);
+    `query-surface ok: deterministic=\{bool_text(deterministic)}, roundtrip=\{bool_text(roundtrip)}, bindings=[\{array.length(q_a1.bindings)},\{array.length(q_b.bindings)},\{array.length(q_c.bindings)}], request_json=\{text}, query_json=\{query_text}`
+};

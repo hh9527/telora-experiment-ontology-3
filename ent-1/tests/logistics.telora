@@ -1,1 +1,122 @@
-export def output = "validate rejected enterprise intent";
+# ent-1/tests/logistics.telora
+# 公共契约检查：合法 lowering 的 Plan 覆盖、筛选 capability、profile 约束、
+# Query 确定性，以及非法维度（ProductCategory fan-out-only、DeliveryException
+# 无 capability）的知识侧可检查事实。全部 export 必须求值成功，`check` 才能
+# status ok。
+
+import "@src/model.telora" as model;
+import "ontology/ontology.telora" as ont;
+import "query-builder/lib.telora" as qb;
+import "std/array" as array;
+
+def subject: ont.Subject = {tenant: "logistics", role: "analyst"};
+
+def legal_request: ont.QueryRequest = {
+    measures: [
+        {id: model.OrdersCreated, subject: subject, input: 'None},
+    ],
+    dimensions: [
+        {id: model.OrderMonth, subject: subject, input: 'None},
+        {id: model.CustomerTier, subject: subject, input: 'None},
+        {id: model.OriginRegion, subject: subject, input: 'None},
+        {id: model.CarrierName, subject: subject, input: 'None},
+        {id: model.ServiceName, subject: subject, input: 'None},
+    ],
+    filters: [
+        {id: model.OrderMonth, subject: subject, op: 'Ge, input: 'String("2026-04")},
+        {id: model.OrderMonth, subject: subject, op: 'Le, input: 'String("2026-06")},
+        {id: model.CustomerTier, subject: subject, op: 'Eq, input: 'String("Gold")},
+        {id: model.OriginRegion, subject: subject, op: 'Eq, input: 'String("华东")},
+    ],
+    ordering: [
+        {target: 'Measure(model.OrdersCreated), direction: 'Desc},
+        {target: 'Dimension(model.OrderMonth), direction: 'Asc},
+        {target: 'Dimension(model.CustomerTier), direction: 'Asc},
+        {target: 'Dimension(model.OriginRegion), direction: 'Asc},
+        {target: 'Dimension(model.CarrierName), direction: 'Asc},
+        {target: 'Dimension(model.ServiceName), direction: 'Asc},
+    ],
+    limit: 'Some(10),
+};
+
+def plan: qb.Plan = model.prepared.lower(legal_request);
+
+# --- revision 与 profile ---
+export def revision_ok: Bool = plan.revision == "logistics-ontology-v1";
+export def profile_validate_ok: Bool = match qb.validate(plan, model.prepared.profile) {
+    'Ok(_) => 'True,
+    'Err(_) => 'False,
+};
+
+# --- Plan 覆盖：1 measure + 5 dimensions 投影，5 个 join，group_by = 5 维度 ---
+export def projection_count_ok: Bool = array.length(plan.projections) == 6;
+export def join_count_ok: Bool = array.length(plan.joins) == 5;
+export def group_by_count_ok: Bool = array.length(plan.group_by) == 5;
+export def base_source_ok: Bool =
+    plan.source.name.text == "orders" && plan.source.alias.text == "o";
+export def join_tables_ok: Bool =
+    array.map(plan.joins, fn(j) { j.right.name.text })
+    == ["customers", "warehouses", "regions", "carriers", "service_levels"];
+export def all_joins_inner_ok: Bool =
+    array.all(plan.joins, fn(j) { match j.kind { 'Inner => 'True, 'Left => 'False } });
+
+# --- 筛选 / 排序 / Top N ---
+export def filter_present_ok: Bool = match plan.filter {
+    'Some(_) => 'True,
+    'None => 'False,
+};
+export def ordering_count_ok: Bool = array.length(plan.ordering) == 6;
+export def limit_ok: Bool = match plan.limit {
+    'Some(n) => n == 10,
+    'None => 'False,
+};
+
+# --- Query 确定性：同 Plan 逐字节相同 Query，动态数据全在 bindings ---
+export def deterministic_ok: Bool =
+    qb.transform_sqlite(plan, model.prepared.profile)
+    == qb.transform_sqlite(plan, model.prepared.profile);
+export def bindings_nonempty_ok: Bool =
+    array.length(qb.transform_sqlite(plan, model.prepared.profile).bindings) > 0;
+
+# --- 知识侧事实：筛选能力（dimension_typed / computed_dimension_typed） ---
+export def order_month_filter_granted_ok: Bool =
+    match ont.find_dimension(model.prepared.dimensions, model.OrderMonth) {
+        'Some(desc) => match desc.kind { 'Some('StringKind) => 'True, _ => 'False },
+        'None => 'False,
+    };
+export def customer_tier_filter_granted_ok: Bool =
+    match ont.find_dimension(model.prepared.dimensions, model.CustomerTier) {
+        'Some(desc) => match desc.kind { 'Some('StringKind) => 'True, _ => 'False },
+        'None => 'False,
+    };
+export def product_category_filter_granted_ok: Bool =
+    match ont.find_dimension(model.prepared.dimensions, model.ProductCategory) {
+        'Some(desc) => match desc.kind { 'Some('StringKind) => 'True, _ => 'False },
+        'None => 'False,
+    };
+export def carrier_filter_not_granted_ok: Bool =
+    match ont.find_dimension(model.prepared.dimensions, model.CarrierName) {
+        'Some(desc) => match desc.kind { 'None => 'True, _ => 'False },
+        'None => 'False,
+    };
+export def service_filter_not_granted_ok: Bool =
+    match ont.find_dimension(model.prepared.dimensions, model.ServiceName) {
+        'Some(desc) => match desc.kind { 'None => 'True, _ => 'False },
+        'None => 'False,
+    };
+
+# --- 知识侧事实：ProductCategory 从 Order 基点只经 fan-out 可达 ---
+export def product_category_reachable_ok: Bool =
+    ont.is_reachable(model.prepared.reach, model.Order, model.Category);
+export def product_category_no_safe_path_ok: Bool =
+    match ont.find_path(model.prepared.base_paths, model.Order, model.Category) {
+        'None => 'True,
+        'Some(_) => 'False,
+    };
+
+# --- 知识侧事实：DeliveryException 无 capability（未接线任何维度） ---
+export def delivery_exception_not_granted_ok: Bool =
+    match ont.find_dimension(model.prepared.dimensions, model.DeliveryException) {
+        'None => 'True,
+        'Some(_) => 'False,
+    };

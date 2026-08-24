@@ -1,0 +1,47 @@
+# ent-1/src/bin/main.telora
+# 合法场景（更新后）：OrdersCreated，筛选 2026-04 ~ 2026-06（OrderMonth 范围）、
+# Gold 客户（CustomerTier 等值）、华东地区（OriginRegion 等值），按
+# OrderMonth、CustomerTier、OriginRegion、CarrierName、ServiceName 分组，
+# 按订单数降序并以维度升序稳定打破并列，只取前 10 项。
+# 发布 Order grain 的只读规范 Plan 并由公共 QueryBuilder 转为参数化 Query。
+
+import "@src/model.telora" as model;
+import "ontology/ontology.telora" as ont;
+import "query-builder/lib.telora" as qb;
+import "std/array" as array;
+
+def subject: ont.Subject = {tenant: "logistics", role: "analyst"};
+
+def legal_request: ont.QueryRequest = {
+    measures: [
+        {id: model.OrdersCreated, subject: subject, input: 'None},
+    ],
+    dimensions: [
+        {id: model.OrderMonth, subject: subject, input: 'None},
+        {id: model.CustomerTier, subject: subject, input: 'None},
+        {id: model.OriginRegion, subject: subject, input: 'None},
+        {id: model.CarrierName, subject: subject, input: 'None},
+        {id: model.ServiceName, subject: subject, input: 'None},
+    ],
+    filters: [
+        {id: model.OrderMonth, subject: subject, op: 'Ge, input: 'String("2026-04")},
+        {id: model.OrderMonth, subject: subject, op: 'Le, input: 'String("2026-06")},
+        {id: model.CustomerTier, subject: subject, op: 'Eq, input: 'String("Gold")},
+        {id: model.OriginRegion, subject: subject, op: 'Eq, input: 'String("华东")},
+    ],
+    ordering: [
+        {target: 'Measure(model.OrdersCreated), direction: 'Desc},
+        {target: 'Dimension(model.OrderMonth), direction: 'Asc},
+        {target: 'Dimension(model.CustomerTier), direction: 'Asc},
+        {target: 'Dimension(model.OriginRegion), direction: 'Asc},
+        {target: 'Dimension(model.CarrierName), direction: 'Asc},
+        {target: 'Dimension(model.ServiceName), direction: 'Asc},
+    ],
+    limit: 'Some(10),
+};
+
+export def output: String = do {
+    let plan: qb.Plan = model.prepared.lower(legal_request);
+    let query: qb.Query = qb.transform_sqlite(plan, model.prepared.profile);
+    `plan=\{plan.revision}\n\{query.sql}\nbindings=\{array.length(query.bindings)}`
+};

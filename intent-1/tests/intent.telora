@@ -1,0 +1,36 @@
+import "ent-1/query.telora" as query;
+import "std/array" as array;
+import "std/string" as string;
+import "@src/request.telora" as request;
+
+def lowered = query.lower(request.legal_request);
+
+# 公共类型检查：legal_request 可用公共类型 QueryRequest 标注，lower 结果可读取
+# sql 与 bindings 字段（结果契约形状 { sql: String, bindings: Array(Val) }）。
+export def legal_request_types_ok: Bool = do {
+    let request_typed: query.QueryRequest = request.legal_request;
+    if request_typed.measures == request.legal_request.measures
+        && request_typed.dimensions == request.legal_request.dimensions
+    { 'True }
+    else { fail!("QueryRequest annotation changed request value", request_typed) }
+};
+
+# 合法链路：合法意图产生非空 SQL 与非空 bindings。
+export def legal_lowers_with_sql_and_bindings: Bool = do {
+    if lowered.sql != "" && array.length(lowered.bindings) > 0 { 'True }
+    else { fail!("legal Request produced empty sql or bindings", lowered) }
+};
+
+# 确定性：同一 Request 重复 lowering 结果严格相同。
+export def legal_deterministic: Bool = do {
+    let second = query.lower(request.legal_request);
+    if lowered.sql == second.sql && lowered.bindings == second.bindings { 'True }
+    else { fail!("legal Request lowering is not deterministic", lowered, second) }
+};
+
+# 参数化：sql 占位符数量与 bindings 长度一致。
+export def legal_parameterized: Bool = do {
+    let placeholders = array.length(string.split(lowered.sql, "?")) - 1;
+    if placeholders == array.length(lowered.bindings) { 'True }
+    else { fail!("sql placeholder count != bindings length", lowered) }
+};
