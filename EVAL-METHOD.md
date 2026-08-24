@@ -61,19 +61,17 @@ runtime 更新前后的结果属于同一 execution 中两个不同 epoch。
 核对 ACP 事件与归档，确认语言学习并行、A2/A3 的 QueryBuilder 学习并行，且角色
 没有提前读取动态输入或通过 glob/grep/命令输出越过边界。
 
-## QueryBuilder 基线
+## A1 评估
 
-本轮复用 `exp-loop-08-21-2` 已验收的 A1 QueryBuilder 输出，并在启动前使用当前 release
-Telora 完成 main、verify、invalid 与 check 兼容性验证。只允许语言表面的机械迁移；不
-重新让 A1 设计 QueryBuilder。继续检查标准 Plan 算子和语义是否封闭稳定；PlanProfile
-是否显式收窄能力而不改变语义；
+检查标准 Plan 算子和语义是否封闭稳定；PlanProfile 是否显式收窄能力而不改变语义；
 动态值是否只进入 bindings；SQLite transform 是否确定；非法或 profile 越界 Plan
 是否产生诊断且无 Query。使用隐藏 Plan 覆盖投影、filter、join、aggregate、group、
 sort、limit、绑定顺序和重复转换。
 
-预置资产只设置 `qb.a1` 完成；A2/A3 仍按既有 DAG 独立完成 QueryBuilder review，Host
-依照两份 review 决定是否发布 `qb`。发现新的公共算子缺口时记录为实验结果，不在本轮
-重写固定基线。
+QueryBuilder 发布候选后，由 A2 根据 DESIGN、A3 根据 DOMAIN 审查。该审查可以独立
+执行，也可以由同角色已放行的 build 吸收。Host 决定哪些
+意见属于 A1 可处理范围，并通过反馈 artifact 发布；语言机制问题不得强塞给 A1。只有
+Host 发布 `qb` 后，公共契约才可供下游实现使用。
 
 ## A2 评估
 
