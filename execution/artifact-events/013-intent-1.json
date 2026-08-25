@@ -1,0 +1,9 @@
+{
+  "artifact": "intent-1",
+  "host_forced": false,
+  "mtime_ns": 1787641357007525378,
+  "number": 13,
+  "published_at": "2026-08-25T15:02:37+08:00",
+  "reason": "publish",
+  "schema": "telora.oc-artifact/v1"
+}

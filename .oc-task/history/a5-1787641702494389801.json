@@ -1,0 +1,20 @@
+{
+  "artifacts": [
+    "homework.a5"
+  ],
+  "artifacts_published": [
+    {
+      "artifact": "homework.a5",
+      "mtime_ns": 1787641714801651295
+    }
+  ],
+  "inputs": {
+    "homework.a5": 1787641566024628781
+  },
+  "role": "a5",
+  "schema": "telora.oc-task-attempt/v1",
+  "started_at_ns": 1787641702494389801,
+  "status": "submitted",
+  "submitted_at_ns": 1787641714801746705,
+  "task_id": "a5-1787641702494389801"
+}

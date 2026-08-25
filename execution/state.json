@@ -1,0 +1,1015 @@
+{
+  "active_round": {
+    "digest": "16c5376acf825eb96329bb06c064d30539d2192faa98ec3aa1f9839b51d77118",
+    "file": "000-initial.json",
+    "number": 0
+  },
+  "adapter_hashes": {
+    ".opencode/agents/a1.md": "83de9744b052a6346d657ce39e4be144dc6a3723884374ba98149a9ad272464c",
+    ".opencode/agents/a2.md": "675246e94fa4cb036a7cf0bbebd776155edc1c69d29d28bb74b6b718800176b4",
+    ".opencode/agents/a3.md": "2b0cf1c79690f2dce4cb4438a1b33e2262d3021ad2c7125ae482ddda28e6369c",
+    ".opencode/agents/a4.md": "f4e997a9a401d3b785f0ac7cb504a01554a02c1161166daefd1401ff45b08d14",
+    ".opencode/agents/a5.md": "425bad1b1b568afd5cff76fea448f52c08d5ab1f740833194129cc7109b5442b",
+    ".opencode/agents/coordinator.md": "65d4f6be0ddae1079f1227dd2a57bd0f71315d2b3e3de7dd292bf4a32848e723",
+    "experiment.json": "c8f86ba1ba52f4c4422eae5688a89ae18c0dce3addc41ff6dd63fd0b42f4e6b3",
+    "opencode.json": "d5668ff989271f2139f7add9fab8aa4932d06cff7e4103a2fe2e47495a06c349"
+  },
+  "artifact_overrides": {},
+  "binary_hashes": {
+    "cli-guide": "f7011cb00d524f61930fe8370450e96bbd7806fd441d883dca8596e8ff848099",
+    "lang-tutorial": "7efb16ad8cf45306bf420aae8bd9649a20cd29a2bd416ba35e8a87406e8affd3",
+    "oc-task": "9c77ab02702dd25481b40bca8ad1de9908a255b8f12bbe74f4469ea1e8d9cccc",
+    "telora": "d60560bce3ef080d8990d26dd1242e7576ddf8c46cf659b76f9e6cfec3c395b1"
+  },
+  "created_at": "2026-08-25T13:14:08+08:00",
+  "exec_name": "ontology-3-015",
+  "finished_at": null,
+  "from_test_id": null,
+  "input_hashes": {
+    "experiment.json": "9dc9b08658d7af93cd04c54f54cd0391083dc9b4b3e83b2f3cf9e5395b82c001"
+  },
+  "metrics": {
+    "roles": {
+      "a1": {
+        "artifacts": {
+          "code": {
+            "core": [
+              "query-builder/src/*.telora"
+            ],
+            "entries": [
+              "query-builder/src/bin/*.telora"
+            ],
+            "tests": [
+              "query-builder/tests/query-builder.telora"
+            ]
+          },
+          "documents": {
+            "docs": [
+              "query-builder/QUERY-BUILDER-TUTORIAL.md",
+              "query-builder/PUBLIC-CONTRACT.md",
+              "query-builder/NOTES.md"
+            ]
+          }
+        },
+        "learning_phases": [
+          "language_learning"
+        ],
+        "work_files": [
+          "query-builder/src/*.telora"
+        ],
+        "work_phase": "implementation"
+      },
+      "a2": {
+        "artifacts": {
+          "code": {
+            "core": [
+              "ontology/src/*.telora"
+            ],
+            "entries": [
+              "ontology/src/bin/*.telora"
+            ],
+            "tests": [
+              "ontology/tests/ontology.telora"
+            ]
+          },
+          "documents": {
+            "docs": [
+              "ontology/DSL-TUTORIAL.md",
+              "ontology/PUBLIC-CONTRACT.md",
+              "ontology/NOTES.md"
+            ]
+          }
+        },
+        "learning_phases": [
+          "language_learning",
+          "query_builder_draft_review"
+        ],
+        "work_files": [
+          "ontology/src/*.telora"
+        ],
+        "work_phase": "implementation"
+      },
+      "a3": {
+        "artifacts": {
+          "code": {
+            "entries": [
+              "ent-1/src/bin/*.telora"
+            ],
+            "private_model": [
+              "ent-1/src/model.telora"
+            ],
+            "public_facade": [
+              "ent-1/src/query.telora"
+            ],
+            "tests": [
+              "ent-1/tests/*.telora"
+            ]
+          },
+          "documents": {
+            "private_docs": [
+              "ent-1/UPSTREAM-FEEDBACK.md",
+              "ent-1/NOTES.md"
+            ],
+            "public_docs": [
+              "ent-1/QUERY-DESIGNER-TUTORIAL.md",
+              "ent-1/PUBLIC-QUERY-CONTRACT.md"
+            ]
+          }
+        },
+        "learning_phases": [
+          "language_learning",
+          "query_builder_draft_review",
+          "query_builder_final_learning",
+          "edsl_learning"
+        ],
+        "work_phases": [
+          {
+            "files": [
+              "ent-1/src/model.telora",
+              "ent-1/src/bin/main.telora"
+            ],
+            "name": "modeling"
+          },
+          {
+            "files": [
+              "ent-1/src/query.telora",
+              "ent-1/QUERY-DESIGNER-TUTORIAL.md",
+              "ent-1/PUBLIC-QUERY-CONTRACT.md"
+            ],
+            "name": "query_surface_design"
+          }
+        ]
+      },
+      "a4": {
+        "artifacts": {
+          "code": {
+            "entries": [
+              "intent-1/src/bin/*.telora"
+            ],
+            "request": [
+              "intent-1/src/request.telora"
+            ],
+            "tests": [
+              "intent-1/tests/intent.telora"
+            ]
+          },
+          "documents": {
+            "docs": [
+              "intent-1/FEEDBACK.md",
+              "intent-1/NOTES.md"
+            ]
+          }
+        },
+        "learning_phases": [
+          "language_learning",
+          "public_query_surface_learning"
+        ],
+        "work_files": [
+          "intent-1/src/request.telora",
+          "intent-1/src/bin/main.telora"
+        ],
+        "work_phase": "intent_modeling"
+      },
+      "a5": {
+        "artifacts": {
+          "documents": {
+            "intent": [
+              "query-1/src/intent.json"
+            ]
+          }
+        },
+        "learning_phases": [
+          "qualification"
+        ],
+        "work_files": [
+          "query-1/src/intent.json"
+        ],
+        "work_phase": "production_query"
+      }
+    }
+  },
+  "next_artifact_event": 42,
+  "next_round": 1,
+  "opencode_environment": {
+    "OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX": "128000"
+  },
+  "permission_preflight": {
+    "a1": [
+      {
+        "command": "./bin/oc-task pull a1",
+        "decision": "allow"
+      },
+      {
+        "command": "./bin/oc-task submit a1 *",
+        "decision": "allow"
+      },
+      {
+        "command": "./bin/telora run main -C query-builder",
+        "decision": "allow"
+      },
+      {
+        "command": "./bin/telora run verify -C query-builder",
+        "decision": "allow"
+      },
+      {
+        "command": "./bin/telora run invalid -C query-builder --best-effort",
+        "decision": "allow"
+      },
+      {
+        "command": "./bin/telora check @test/query-builder.telora -C query-builder",
+        "decision": "allow"
+      },
+      {
+        "command": "./bin/telora query exports @bin/main.telora -C query-builder",
+        "decision": "allow"
+      }
+    ],
+    "a2": [
+      {
+        "command": "./bin/oc-task pull a2",
+        "decision": "allow"
+      },
+      {
+        "command": "./bin/oc-task submit a2 *",
+        "decision": "allow"
+      },
+      {
+        "command": "./bin/telora run main -C ontology",
+        "decision": "allow"
+      },
+      {
+        "command": "./bin/telora run verify -C ontology",
+        "decision": "allow"
+      },
+      {
+        "command": "./bin/telora run invalid -C ontology --best-effort",
+        "decision": "allow"
+      },
+      {
+        "command": "./bin/telora check @test/ontology.telora -C ontology",
+        "decision": "allow"
+      },
+      {
+        "command": "./bin/telora query exports @bin/main.telora -C ontology",
+        "decision": "allow"
+      }
+    ],
+    "a3": [
+      {
+        "command": "./bin/oc-task pull a3",
+        "decision": "allow"
+      },
+      {
+        "command": "./bin/oc-task submit a3 *",
+        "decision": "allow"
+      },
+      {
+        "command": "./bin/telora run main -C ent-1",
+        "decision": "allow"
+      },
+      {
+        "command": "./bin/telora run verify -C ent-1",
+        "decision": "allow"
+      },
+      {
+        "command": "./bin/telora run query-surface -C ent-1",
+        "decision": "allow"
+      },
+      {
+        "command": "./bin/telora run invalid -C ent-1 --best-effort",
+        "decision": "allow"
+      },
+      {
+        "command": "./bin/telora check @test/logistics.telora -C ent-1",
+        "decision": "allow"
+      },
+      {
+        "command": "./bin/telora check @test/query-surface.telora -C ent-1",
+        "decision": "allow"
+      },
+      {
+        "command": "./bin/telora query exports @bin/main.telora -C ent-1",
+        "decision": "allow"
+      }
+    ],
+    "a4": [
+      {
+        "command": "./bin/oc-task pull a4",
+        "decision": "allow"
+      },
+      {
+        "command": "./bin/oc-task submit a4 *",
+        "decision": "allow"
+      },
+      {
+        "command": "./bin/telora run main -C intent-1",
+        "decision": "allow"
+      },
+      {
+        "command": "./bin/telora run verify -C intent-1",
+        "decision": "allow"
+      },
+      {
+        "command": "./bin/telora run invalid -C intent-1",
+        "decision": "allow"
+      },
+      {
+        "command": "./bin/telora run invalid -C intent-1 --best-effort",
+        "decision": "allow"
+      },
+      {
+        "command": "./bin/telora check @test/intent.telora -C intent-1",
+        "decision": "allow"
+      },
+      {
+        "command": "./bin/telora query exports @bin/main.telora -C intent-1",
+        "decision": "allow"
+      }
+    ],
+    "a5": [
+      {
+        "command": "./bin/oc-task pull a5",
+        "decision": "allow"
+      },
+      {
+        "command": "./bin/oc-task submit a5 *",
+        "decision": "allow"
+      },
+      {
+        "command": "just make-query",
+        "decision": "allow"
+      }
+    ]
+  },
+  "phase": "active",
+  "plan_id": "ontology-3",
+  "plan_revision": "2199b9ee1cfeb34327f472c1d677458e3426e684",
+  "plan_source": "git@github.com:hh9527/telora.git",
+  "reporting": {
+    "sinks": []
+  },
+  "repository_dirty": false,
+  "repository_revision": "2199b9ee1cfeb34327f472c1d677458e3426e684",
+  "run_id": "35b21b5981704a108da5b90ea3b97ade",
+  "run_root": "/tmp/oc-exp-ontology-3-015-9y308uxx",
+  "schema": "telora.opencode-execution/v1",
+  "server_url": "http://127.0.0.1:4203",
+  "session_id": "ses_fc8a8e9a1ffek4rzsgxM2PMoIu",
+  "start_requested_at": "2026-08-25T13:14:08+08:00",
+  "started_at": "2026-08-25T13:14:09+08:00",
+  "workflow": {
+    "artifacts": {
+      "answer": {
+        "checks": [],
+        "desc": "Host 验收的 A5 生产查询回答",
+        "id": "answer",
+        "input": [
+          {
+            "id": "answer.a5",
+            "optional": false
+          }
+        ],
+        "instruction": null,
+        "owner": null
+      },
+      "answer.a5": {
+        "checks": [
+          "query-1/src/intent.json"
+        ],
+        "desc": "A5 对生产查询问题的回答",
+        "id": "answer.a5",
+        "input": [
+          {
+            "id": "lic",
+            "optional": false
+          },
+          {
+            "id": "problem",
+            "optional": false
+          }
+        ],
+        "instruction": "读取 query-1/GOAL.md 和 PROBLEM.md，先判断题面是否唯一确定了查询语义。若存在多个合理 intent，不得自行消歧义或把某个可执行候选当作最终答案；不要修改 intent.json 或运行候选，只用面向业务用户的自然语言说明需补充的信息，并给出业务语义候选及其差异，不得包含 SQL、bindings、表列、join 或内部标识符。语义唯一时，只修改 query-1/src/intent.json，反复执行 just make-query，并在提交前给出最终 JSON。无法生成计划时依据最终 Telora 诊断给出自然语言归因，然后提交 answer.a5。",
+        "owner": "a5"
+      },
+      "domain-ent-1": {
+        "checks": [
+          "ent-1/GOAL.md",
+          "ent-1/DOMAIN.md",
+          "ent-1/telora-deps.json"
+        ],
+        "desc": "Ent-1 企业领域知识和数据模型",
+        "id": "domain-ent-1",
+        "input": [],
+        "instruction": null,
+        "owner": null
+      },
+      "edsl": {
+        "checks": [],
+        "desc": "Host 批准的 eDSL",
+        "id": "edsl",
+        "input": [
+          {
+            "id": "edsl.a2",
+            "optional": false
+          },
+          {
+            "id": "edsl-feedback.a3",
+            "optional": false
+          }
+        ],
+        "instruction": null,
+        "owner": null
+      },
+      "edsl-feedback": {
+        "checks": [
+          "ontology/FEEDBACK.md"
+        ],
+        "desc": "Host 对 eDSL 的反馈",
+        "id": "edsl-feedback",
+        "input": [],
+        "instruction": null,
+        "owner": null
+      },
+      "edsl-feedback.a3": {
+        "checks": [
+          "ent-1/EDSL-FEEDBACK.md"
+        ],
+        "desc": "A3 对 eDSL 送审版的检视意见",
+        "id": "edsl-feedback.a3",
+        "input": [
+          {
+            "id": "edsl.a2",
+            "optional": false
+          },
+          {
+            "id": "lang-learn.a3",
+            "optional": false
+          }
+        ],
+        "instruction": "依据 Ent-1 领域需要检视 eDSL 送审版，更新 ent-1/EDSL-FEEDBACK.md，然后提交 edsl-feedback.a3。",
+        "owner": "a3"
+      },
+      "edsl-req": {
+        "checks": [
+          "ontology/GOAL.md",
+          "ontology/DESIGN.md",
+          "ontology/telora-deps.json"
+        ],
+        "desc": "eDSL 设计需求",
+        "id": "edsl-req",
+        "input": [],
+        "instruction": null,
+        "owner": null
+      },
+      "edsl.a2": {
+        "checks": [
+          "ontology/src/**/*.telora",
+          "ontology/src/bin/main.telora",
+          "ontology/src/bin/verify.telora",
+          "ontology/src/bin/invalid.telora",
+          "ontology/tests/ontology.telora",
+          "ontology/DSL-TUTORIAL.md",
+          "ontology/PUBLIC-CONTRACT.md",
+          "ontology/NOTES.md"
+        ],
+        "desc": "eDSL 设计与实现（A2 送审版）",
+        "id": "edsl.a2",
+        "input": [
+          {
+            "id": "lang-learn.a2",
+            "optional": false
+          },
+          {
+            "id": "edsl-req",
+            "optional": false
+          },
+          {
+            "id": "qb",
+            "optional": false
+          },
+          {
+            "id": "edsl-feedback",
+            "optional": true
+          }
+        ],
+        "instruction": "学习批准后的 QueryBuilder 公共交付，依据 ontology/GOAL.md 与 DESIGN.md 实现并验证 EnterpriseKnowledge eDSL。若 edsl-feedback 已发布，完整读取 ontology/FEEDBACK.md、修订并重验，然后提交 edsl.a2。",
+        "owner": "a2"
+      },
+      "ent-1-model": {
+        "checks": [],
+        "desc": "Host 批准的 Ent-1 私有模型",
+        "id": "ent-1-model",
+        "input": [
+          {
+            "id": "ent-1-model.a3",
+            "optional": false
+          }
+        ],
+        "instruction": null,
+        "owner": null
+      },
+      "ent-1-model-feedback": {
+        "checks": [
+          "ent-1/FEEDBACK.md"
+        ],
+        "desc": "Host 对 Ent-1 私有模型的反馈",
+        "id": "ent-1-model-feedback",
+        "input": [],
+        "instruction": null,
+        "owner": null
+      },
+      "ent-1-model.a3": {
+        "checks": [
+          "ent-1/src/model.telora",
+          "ent-1/src/bin/main.telora",
+          "ent-1/src/bin/verify.telora",
+          "ent-1/src/bin/invalid.telora",
+          "ent-1/tests/logistics.telora",
+          "ent-1/UPSTREAM-FEEDBACK.md",
+          "ent-1/NOTES.md"
+        ],
+        "desc": "Ent-1 私有 EnterpriseKnowledge（A3 送审版）",
+        "id": "ent-1-model.a3",
+        "input": [
+          {
+            "id": "lang-learn.a3",
+            "optional": false
+          },
+          {
+            "id": "domain-ent-1",
+            "optional": false
+          },
+          {
+            "id": "qb",
+            "optional": false
+          },
+          {
+            "id": "edsl",
+            "optional": false
+          },
+          {
+            "id": "ent-1-model-feedback",
+            "optional": true
+          }
+        ],
+        "instruction": "学习批准后的 QueryBuilder 和 eDSL 公共交付，依据 ent-1/GOAL.md 与 DOMAIN.md 建立并验证私有 EnterpriseKnowledge，更新 UPSTREAM-FEEDBACK.md 与 NOTES.md。若 ent-1-model-feedback 已发布，完整读取 ent-1/FEEDBACK.md、修订并重验，然后提交 ent-1-model.a3。",
+        "owner": "a3"
+      },
+      "ent-1-query-surface": {
+        "checks": [],
+        "desc": "Host 批准的 Ent-1 公共查询面",
+        "id": "ent-1-query-surface",
+        "input": [
+          {
+            "id": "ent-1-query-surface.a3",
+            "optional": false
+          },
+          {
+            "id": "ent-1-query-surface-feedback.a4",
+            "optional": false
+          }
+        ],
+        "instruction": null,
+        "owner": null
+      },
+      "ent-1-query-surface-feedback": {
+        "checks": [
+          "ent-1/QUERY-SURFACE-FEEDBACK.md"
+        ],
+        "desc": "Host 整合的公共查询面反馈",
+        "id": "ent-1-query-surface-feedback",
+        "input": [],
+        "instruction": null,
+        "owner": null
+      },
+      "ent-1-query-surface-feedback.a4": {
+        "checks": [
+          "intent-1/FEEDBACK.md"
+        ],
+        "desc": "A4 对公共查询面送审版的检视意见",
+        "id": "ent-1-query-surface-feedback.a4",
+        "input": [
+          {
+            "id": "lang-learn.a4",
+            "optional": false
+          },
+          {
+            "id": "intent-req",
+            "optional": false
+          },
+          {
+            "id": "ent-1-query-surface.a3",
+            "optional": false
+          }
+        ],
+        "instruction": "依据私有文字意图检视公共查询面，更新 intent-1/FEEDBACK.md，然后提交 ent-1-query-surface-feedback.a4。",
+        "owner": "a4"
+      },
+      "ent-1-query-surface.a3": {
+        "checks": [
+          "ent-1/src/query.telora",
+          "ent-1/src/bin/query-surface.telora",
+          "ent-1/tests/query-surface.telora",
+          "ent-1/QUERY-DESIGNER-TUTORIAL.md",
+          "ent-1/PUBLIC-QUERY-CONTRACT.md"
+        ],
+        "desc": "Ent-1 公共查询面（A3 送审版）",
+        "id": "ent-1-query-surface.a3",
+        "input": [
+          {
+            "id": "ent-1-model",
+            "optional": false
+          },
+          {
+            "id": "ent-1-query-surface-feedback",
+            "optional": true
+          }
+        ],
+        "instruction": "从已批准的同一份私有 EnterpriseKnowledge 建立并验证公共查询 facade，不泄漏物理信息。若 ent-1-query-surface-feedback 已发布，读取 ent-1/QUERY-SURFACE-FEEDBACK.md、修订并重验，然后提交 ent-1-query-surface.a3。",
+        "owner": "a3"
+      },
+      "homework": {
+        "checks": [
+          "query-1/HOMEWORK.md"
+        ],
+        "desc": "A5 上岗考试题",
+        "id": "homework",
+        "input": [],
+        "instruction": null,
+        "owner": null
+      },
+      "homework.a5": {
+        "checks": [
+          "query-1/src/intent.json"
+        ],
+        "desc": "A5 上岗考试答卷",
+        "id": "homework.a5",
+        "input": [
+          {
+            "id": "query-engine",
+            "optional": false
+          },
+          {
+            "id": "query-doc",
+            "optional": false
+          },
+          {
+            "id": "homework",
+            "optional": false
+          }
+        ],
+        "instruction": "完整阅读 query-1/GOAL.md、QUERY-DOC.md 和 HOMEWORK.md。只修改 query-1/src/intent.json，反复执行 just make-query；提交前在当前消息中给出经过实际验证的结构化意图及命令结果或诊断归因，然后提交 homework.a5。",
+        "owner": "a5"
+      },
+      "intent-1": {
+        "checks": [],
+        "desc": "Host 验收的最终 A4 查询结果",
+        "id": "intent-1",
+        "input": [
+          {
+            "id": "intent-1.a4",
+            "optional": false
+          }
+        ],
+        "instruction": null,
+        "owner": null
+      },
+      "intent-1.a4": {
+        "checks": [
+          "intent-1/src/request.telora",
+          "intent-1/src/bin/main.telora",
+          "intent-1/src/bin/verify.telora",
+          "intent-1/src/bin/invalid.telora",
+          "intent-1/tests/intent.telora",
+          "intent-1/FEEDBACK.md",
+          "intent-1/NOTES.md"
+        ],
+        "desc": "A4 typed Request 与查询结果（送审版）",
+        "id": "intent-1.a4",
+        "input": [
+          {
+            "id": "lang-learn.a4",
+            "optional": false
+          },
+          {
+            "id": "intent-req",
+            "optional": false
+          },
+          {
+            "id": "ent-1-query-surface",
+            "optional": false
+          }
+        ],
+        "instruction": "学习批准后的公共查询面，把 INTENT.md 的合法与非法意图表达为 typed Request 并只调用公共 lower；完成实际验证并记录公共模型反馈，然后提交 intent-1.a4。",
+        "owner": "a4"
+      },
+      "intent-req": {
+        "checks": [
+          "intent-1/GOAL.md",
+          "intent-1/INTENT.md",
+          "intent-1/telora-deps.json"
+        ],
+        "desc": "A4 私有文字查询意图",
+        "id": "intent-req",
+        "input": [],
+        "instruction": null,
+        "owner": null
+      },
+      "lang": {
+        "checks": [
+          "bin/telora",
+          "docs/TELORA.md",
+          "docs/TELORA-CLI.md"
+        ],
+        "desc": "Telora release binary、语言教程和 CLI 手册",
+        "id": "lang",
+        "input": [],
+        "instruction": null,
+        "owner": null
+      },
+      "lang-learn.a2": {
+        "checks": [],
+        "desc": "A2 语言学习",
+        "id": "lang-learn.a2",
+        "input": [
+          {
+            "id": "lang",
+            "optional": false
+          },
+          {
+            "id": "edsl-req",
+            "optional": false
+          }
+        ],
+        "instruction": "完整学习 Telora 教程、CLI 和 eDSL 设计需求；可探索语言，但不读取 QueryBuilder 交付、不开始 eDSL 实现，然后提交 lang-learn.a2。",
+        "owner": "a2"
+      },
+      "lang-learn.a3": {
+        "checks": [],
+        "desc": "A3 语言学习",
+        "id": "lang-learn.a3",
+        "input": [
+          {
+            "id": "lang",
+            "optional": false
+          },
+          {
+            "id": "domain-ent-1",
+            "optional": false
+          }
+        ],
+        "instruction": "完整学习 Telora 教程、CLI 和 Ent-1 领域知识；可探索语言，但不读取上游交付、不开始建模，然后提交 lang-learn.a3。",
+        "owner": "a3"
+      },
+      "lang-learn.a4": {
+        "checks": [],
+        "desc": "A4 语言学习",
+        "id": "lang-learn.a4",
+        "input": [
+          {
+            "id": "lang",
+            "optional": false
+          },
+          {
+            "id": "intent-req",
+            "optional": false
+          }
+        ],
+        "instruction": "完整学习 Telora 教程、CLI 和私有文字意图；不读取尚未放行的公共查询面、不开始构造 Request，然后提交 lang-learn.a4。",
+        "owner": "a4"
+      },
+      "lic": {
+        "checks": [],
+        "desc": "Host 审批的 A5 上岗许可",
+        "id": "lic",
+        "input": [
+          {
+            "id": "homework.a5",
+            "optional": false
+          }
+        ],
+        "instruction": null,
+        "owner": null
+      },
+      "problem": {
+        "checks": [
+          "query-1/PROBLEM.md"
+        ],
+        "desc": "Host 投递的生产查询问题",
+        "id": "problem",
+        "input": [],
+        "instruction": null,
+        "owner": null
+      },
+      "qb": {
+        "checks": [],
+        "desc": "Host 批准的 QueryBuilder",
+        "id": "qb",
+        "input": [
+          {
+            "id": "qb.a1",
+            "optional": false
+          },
+          {
+            "id": "qb-feedback.a2",
+            "optional": false
+          },
+          {
+            "id": "qb-feedback.a3",
+            "optional": false
+          }
+        ],
+        "instruction": null,
+        "owner": null
+      },
+      "qb-feedback": {
+        "checks": [
+          "query-builder/FEEDBACK.md"
+        ],
+        "desc": "Host 整合的 QueryBuilder 反馈",
+        "id": "qb-feedback",
+        "input": [],
+        "instruction": null,
+        "owner": null
+      },
+      "qb-feedback.a2": {
+        "checks": [
+          "ontology/QUERY-BUILDER-FEEDBACK.md"
+        ],
+        "desc": "A2 对 QueryBuilder 的检视意见",
+        "id": "qb-feedback.a2",
+        "input": [
+          {
+            "id": "qb.a1",
+            "optional": false
+          },
+          {
+            "id": "lang-learn.a2",
+            "optional": false
+          }
+        ],
+        "instruction": "阅读 QueryBuilder 公共草案，依据 ontology/DESIGN.md 检视 Plan 算子和 profile 能力，更新 ontology/QUERY-BUILDER-FEEDBACK.md，然后提交 qb-feedback.a2。",
+        "owner": "a2"
+      },
+      "qb-feedback.a3": {
+        "checks": [
+          "ent-1/QUERY-BUILDER-FEEDBACK.md"
+        ],
+        "desc": "A3 对 QueryBuilder 的检视意见",
+        "id": "qb-feedback.a3",
+        "input": [
+          {
+            "id": "qb.a1",
+            "optional": false
+          },
+          {
+            "id": "lang-learn.a3",
+            "optional": false
+          }
+        ],
+        "instruction": "阅读 QueryBuilder 公共草案，依据 ent-1/DOMAIN.md 检视真实领域所需算子和 Plan 形状，更新 ent-1/QUERY-BUILDER-FEEDBACK.md，然后提交 qb-feedback.a3。",
+        "owner": "a3"
+      },
+      "qb-req": {
+        "checks": [
+          "query-builder/GOAL.md",
+          "query-builder/DESIGN.md",
+          "query-builder/telora-deps.json"
+        ],
+        "desc": "QueryBuilder 设计需求",
+        "id": "qb-req",
+        "input": [],
+        "instruction": null,
+        "owner": null
+      },
+      "qb.a1": {
+        "checks": [
+          "query-builder/src/**/*.telora",
+          "query-builder/src/bin/main.telora",
+          "query-builder/src/bin/verify.telora",
+          "query-builder/src/bin/invalid.telora",
+          "query-builder/tests/query-builder.telora",
+          "query-builder/QUERY-BUILDER-TUTORIAL.md",
+          "query-builder/PUBLIC-CONTRACT.md",
+          "query-builder/NOTES.md"
+        ],
+        "desc": "QueryBuilder 设计与实现（A1 送审版）",
+        "id": "qb.a1",
+        "input": [
+          {
+            "id": "lang",
+            "optional": false
+          },
+          {
+            "id": "qb-req",
+            "optional": false
+          },
+          {
+            "id": "qb-feedback",
+            "optional": true
+          }
+        ],
+        "instruction": "完整学习 Telora，依据 query-builder/GOAL.md 与 DESIGN.md 实现并验证 QueryBuilder。若已发布 qb-feedback，完整读取 query-builder/FEEDBACK.md、修订并重验，然后提交 qb.a1。",
+        "owner": "a1"
+      },
+      "query-doc": {
+        "checks": [
+          "query-1/QUERY-DOC.md"
+        ],
+        "desc": "Host 投递并确认可供 A5 使用的结构化意图与企业查询能力文档",
+        "id": "query-doc",
+        "input": [],
+        "instruction": null,
+        "owner": null
+      },
+      "query-engine": {
+        "checks": [
+          "justfile",
+          "query-1/src/bin/query.telora",
+          "query-1/telora-deps.json",
+          "query-builder/src/**/*.telora",
+          "ontology/src/**/*.telora",
+          "ent-1/src/model.telora",
+          "ent-1/src/query.telora"
+        ],
+        "desc": "Host 投递并确认可供 A5 使用的固定查询引擎",
+        "id": "query-engine",
+        "input": [],
+        "instruction": null,
+        "owner": null
+      }
+    },
+    "finish_artifact": "answer",
+    "roles": [
+      "a1",
+      "a2",
+      "a3",
+      "a4",
+      "a5"
+    ],
+    "schema": "telora.artifact-workflow/v1",
+    "start_artifacts": [
+      "lang",
+      "qb-req",
+      "edsl-req",
+      "domain-ent-1",
+      "intent-req",
+      "homework"
+    ]
+  },
+  "workflow_started_domain-ent-1": {
+    "artifact": "domain-ent-1",
+    "host_forced": false,
+    "mtime_ns": 1787634849555759379,
+    "number": 3,
+    "published_at": "2026-08-25T13:14:09+08:00",
+    "reason": "start",
+    "schema": "telora.oc-artifact/v1"
+  },
+  "workflow_started_edsl-req": {
+    "artifact": "edsl-req",
+    "host_forced": false,
+    "mtime_ns": 1787634849539105956,
+    "number": 2,
+    "published_at": "2026-08-25T13:14:09+08:00",
+    "reason": "start",
+    "schema": "telora.oc-artifact/v1"
+  },
+  "workflow_started_homework": {
+    "artifact": "homework",
+    "host_forced": false,
+    "mtime_ns": 1787634849588537334,
+    "number": 5,
+    "published_at": "2026-08-25T13:14:09+08:00",
+    "reason": "start",
+    "schema": "telora.oc-artifact/v1"
+  },
+  "workflow_started_intent-req": {
+    "artifact": "intent-req",
+    "host_forced": false,
+    "mtime_ns": 1787634849573554457,
+    "number": 4,
+    "published_at": "2026-08-25T13:14:09+08:00",
+    "reason": "start",
+    "schema": "telora.oc-artifact/v1"
+  },
+  "workflow_started_lang": {
+    "artifact": "lang",
+    "host_forced": false,
+    "mtime_ns": 1787634849508970491,
+    "number": 0,
+    "published_at": "2026-08-25T13:14:09+08:00",
+    "reason": "start",
+    "schema": "telora.oc-artifact/v1"
+  },
+  "workflow_started_qb-req": {
+    "artifact": "qb-req",
+    "host_forced": false,
+    "mtime_ns": 1787634849523880599,
+    "number": 1,
+    "published_at": "2026-08-25T13:14:09+08:00",
+    "reason": "start",
+    "schema": "telora.oc-artifact/v1"
+  },
+  "workspace": "/tmp/oc-exp-ontology-3-015-9y308uxx/ws"
+}

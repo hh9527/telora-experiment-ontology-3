@@ -1,0 +1,21 @@
+{
+  "host_forced": true,
+  "kind": "update",
+  "recorded_at_ns": 1787642066912751559,
+  "schema": "telora.host-intervention/v1",
+  "targets": [
+    {
+      "bytes": 3,
+      "destination": "query-1/src/intent.json",
+      "host_forced": true,
+      "mode": "0664",
+      "owners": [
+        "a5"
+      ],
+      "previous_sha256": "204221eec64830a2a88bc69983e7b9221540eaaf8923359c43108b9f3774dabc",
+      "sha256": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
+      "source": "experiment-plans/ontology-3/query-1/src/intent.json"
+    }
+  ],
+  "test_id": "ontology-3-015"
+}

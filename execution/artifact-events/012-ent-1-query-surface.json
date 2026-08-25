@@ -1,0 +1,9 @@
+{
+  "artifact": "ent-1-query-surface",
+  "host_forced": false,
+  "mtime_ns": 1787640868626019537,
+  "number": 12,
+  "published_at": "2026-08-25T14:54:28+08:00",
+  "reason": "publish",
+  "schema": "telora.oc-artifact/v1"
+}

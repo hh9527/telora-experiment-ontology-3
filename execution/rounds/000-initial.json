@@ -1,0 +1,15 @@
+{
+  "assistant_message_id": null,
+  "completed_at": null,
+  "delivered_at": "2026-08-25T13:14:10+08:00",
+  "digest": "16c5376acf825eb96329bb06c064d30539d2192faa98ec3aa1f9839b51d77118",
+  "finish": null,
+  "intent_at": "2026-08-25T13:14:09+08:00",
+  "kind": "initial",
+  "number": 0,
+  "preceding_message_id": null,
+  "schema": "telora.opencode-round/v1",
+  "source": null,
+  "text": "请启动实验角色循环。",
+  "user_message_id": "msg_037571807001jenhnl1UAXcN5V"
+}

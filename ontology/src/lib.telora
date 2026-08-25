@@ -1,0 +1,1053 @@
+# =============================================================================
+# ontology/src/lib.telora — EnterpriseKnowledge eDSL 核心（领域无关）
+# =============================================================================
+# 本模块不包含任何企业领域事实。企业作者用 nominal entity types + typed
+# properties 表达知识，root provider 一次性编译为 prepared KnowledgePayload，
+# lowering 只消费 prepared payload 的规范索引、路径与 closure，不再枚举
+# metadata、重建关系图或执行 BFS。Plan 与 PlanProfile 全部使用 QueryBuilder
+# 公共交付，不在本 eDSL 中另行定义。
+# =============================================================================
+
+import "query-builder/lib.telora" as qb;
+import "std/array" as array;
+import "std/eq" as eq;
+import "std/type-desc" as type_desc;
+import "std/type-property" as property;
+import "std/type-property" { FieldPropertyCtx };
+
+# ---------------- 业务 vocabulary（交换协议） ----------------
+
+type MeasureId = String;
+type DimensionId = String;
+type Subject = String;
+
+type FilterOp = enum { 'Eq, 'Ge, 'Le };
+type OrderDirection = enum { 'Asc, 'Desc };
+type RelationKind = enum { 'Safe, 'FanOut };
+type ValueKind = enum { 'Text, 'Number, 'Flag };
+
+# 每项能力的有类型输入。FilterInput 直接使用 QueryBuilder 的 Val：筛选值一律
+# 参数化进入 bindings，绝不进入 SQL 文本。
+type MeasureInput = struct { weight: Float };
+type DimensionInput = struct { hint: String };
+type FilterInput = qb.Val;
+
+# ---------------- Request 形状 ----------------
+
+type MeasureRequest = struct {
+    id: MeasureId,
+    subject: Subject,
+    input: MeasureInput,
+};
+
+type DimensionRequest = struct {
+    id: DimensionId,
+    subject: Subject,
+    input: DimensionInput,
+};
+
+type FilterRequest = struct {
+    id: DimensionId,
+    subject: Subject,
+    op: FilterOp,
+    input: FilterInput,
+};
+
+type OrderTarget = enum {
+    'Measure(MeasureId),
+    'Dimension(DimensionId),
+};
+
+type OrderRequest = struct {
+    target: OrderTarget,
+    direction: OrderDirection,
+};
+
+type QueryRequest = struct {
+    measures: Array(MeasureRequest),
+    dimensions: Array(DimensionRequest),
+    filters: Array(FilterRequest),
+    ordering: Array(OrderRequest),
+    limit: Option(Int),
+};
+
+# ---------------- 企业作者使用的 typed property carriers ----------------
+
+@property('Type)
+type TableProperty = struct { name: String, alias: String };
+
+@property('Field)
+type ColumnProperty = struct { column: String };
+
+@property('Field)
+type MeasureProperty = struct { measures: Array(MeasureInfo) };
+
+type MeasureInfo = struct {
+    id: String,
+    aggregate: qb.AggregateFunc,
+    distinct: Bool,
+    authorized: Bool,
+};
+
+@property('Field)
+type DimensionProperty = struct { dimensions: Array(DimensionInfo) };
+
+type DimensionInfo = struct {
+    id: String,
+    filterable: Bool,
+    value_kind: ValueKind,
+    authorized: Bool,
+};
+
+type ComputedArg = enum {
+    'Member(Int),
+    'Literal(qb.Val),
+};
+
+type ComputedExpr = struct {
+    dimension_id: String,
+    func: qb.ScalarFunc,
+    args: Array(ComputedArg),
+};
+
+@property('Field)
+type ComputedProperty = struct { exprs: Array(ComputedExpr) };
+
+type RelationInfo = struct {
+    to: Type,
+    kind: RelationKind,
+    join_kind: qb.JoinKind,
+    from_column: String,
+    to_column: String,
+};
+
+@property('Type)
+type RelationProperty = struct { relations: Array(RelationInfo) };
+
+# ---------------- prepared payload 类型 ----------------
+
+type EntityEntry = struct {
+    index: Int,
+    ty: Type,
+    table: qb.TableSource,
+    columns: Array(String),
+};
+
+type MeasureEntry = struct {
+    id: String,
+    entity: Int,
+    member: Int,
+    column: String,
+    aggregate: qb.AggregateFunc,
+    distinct: Bool,
+    authorized: Bool,
+};
+
+type DimensionEntry = struct {
+    id: String,
+    entity: Int,
+    member: Int,
+    column: String,
+    computed: Option(ComputedExpr),
+    filterable: Bool,
+    value_kind: ValueKind,
+    authorized: Bool,
+};
+
+type RelationEntry = struct {
+    from: Int,
+    to: Int,
+    kind: RelationKind,
+    join_kind: qb.JoinKind,
+    from_column: String,
+    to_column: String,
+};
+
+type TargetPath = struct {
+    to: Int,
+    edges: Option(Array(Int)),
+    fan_out_only: Bool,
+};
+
+type FromPaths = struct {
+    from: Int,
+    targets: Array(TargetPath),
+};
+
+# plan_profile 以原始数据形式（Bool + 枚举名 String）存放在 payload 中：
+# 属性发布时枚举数组元素会丢失名义身份，lowering 时从原始数据重建全新的
+# qb.PlanProfile，保证 QueryBuilder 的 profile 验证看到的是规范枚举值。
+type ProfileConfig = struct {
+    allow_filter: Bool,
+    allow_join: Bool,
+    join_kinds: Array(String),
+    allow_aggregation: Bool,
+    aggregate_functions: Array(String),
+    allow_distinct: Bool,
+    allow_group_by: Bool,
+    allow_order_by: Bool,
+    allow_limit: Bool,
+    scalar_functions: Array(String),
+};
+
+@property('Type)
+type KnowledgePayload = struct {
+    revision: String,
+    entities: Array(EntityEntry),
+    measures: Array(MeasureEntry),
+    dimensions: Array(DimensionEntry),
+    relations: Array(RelationEntry),
+    paths: Array(FromPaths),
+    profile_config: ProfileConfig,
+    measure_expr: Fn(Int) -> qb.SelectExpr,
+    dimension_expr: Fn(Int) -> qb.ValueExpr,
+};
+
+# ---------------- decorator builder（企业作者 API） ----------------
+
+def table: Fn(String, String) -> Fn(Type, Option(TableProperty)) -> TableProperty = fn(name, alias) {
+    fn(_owner, _previous) {
+        let result: TableProperty = { name, alias };
+        result
+    }
+};
+
+def column: Fn(String) -> Fn(FieldPropertyCtx, Option(ColumnProperty)) -> ColumnProperty = fn(col) {
+    fn(_ctx, _previous) {
+        let result: ColumnProperty = { column: col };
+        result
+    }
+};
+
+def measure: Fn(String, qb.AggregateFunc, Bool, Bool) -> Fn(FieldPropertyCtx, Option(MeasureProperty)) -> MeasureProperty = fn(id, aggregate, distinct, authorized) {
+    fn(_ctx, previous) {
+        let info: MeasureInfo = { id, aggregate, distinct, authorized };
+        let existing = match previous {
+            'Some(prev) => prev.measures,
+            'None => [],
+        };
+        let result: MeasureProperty = { measures: array.push(existing, info) };
+        result
+    }
+};
+
+def dimension: Fn(String, Bool, ValueKind, Bool) -> Fn(FieldPropertyCtx, Option(DimensionProperty)) -> DimensionProperty = fn(id, filterable, value_kind, authorized) {
+    fn(_ctx, previous) {
+        let info: DimensionInfo = { id, filterable, value_kind, authorized };
+        let existing = match previous {
+            'Some(prev) => prev.dimensions,
+            'None => [],
+        };
+        let result: DimensionProperty = { dimensions: array.push(existing, info) };
+        result
+    }
+};
+
+# computed 表达式与 dimension 绑定：同一 member 可以承载多个 computed 表达式，
+# 每个通过 dimension_id 关联到具体的 dimension。
+def computed: Fn(String, qb.ScalarFunc, Array(ComputedArg)) -> Fn(FieldPropertyCtx, Option(ComputedProperty)) -> ComputedProperty = fn(dimension_id, func, args) {
+    fn(_ctx, previous) {
+        let expr: ComputedExpr = { dimension_id, func, args };
+        let existing = match previous {
+            'Some(prev) => prev.exprs,
+            'None => [],
+        };
+        let result: ComputedProperty = { exprs: array.push(existing, expr) };
+        result
+    }
+};
+
+# relation 支持多个同类型 decorator 按源码顺序 fold 合并为同一个 property。
+def relation: Fn(Type, RelationKind, qb.JoinKind, String, String) -> Fn(Type, Option(RelationProperty)) -> RelationProperty = fn(to, kind, join_kind, from_column, to_column) {
+    fn(_owner, previous) {
+        let info: RelationInfo = { to, kind, join_kind, from_column, to_column };
+        let existing = match previous {
+            'Some(prev) => prev.relations,
+            'None => [],
+        };
+        let result: RelationProperty = { relations: array.push(existing, info) };
+        result
+    }
+};
+
+# ---------------- prepare 阶段：一次性的 metadata 收集与索引 ----------------
+
+def member_column: Fn(Type, Int) -> String = fn(entity, member_index) {
+    let fields = type_desc.fields(entity);
+    let name = fields[member_index].name;
+    match property.get_field_prop(entity, member_index, ColumnProperty) {
+        'Some(col) => col.column,
+        'None => name,
+    }
+};
+
+def build_entity: Fn(Int, Type) -> EntityEntry = fn(index, ty) {
+    let table_prop = property.get_type_prop(ty, TableProperty);
+    let table = match table_prop {
+        'Some(tp) => {
+            let t: qb.TableSource = { name: tp.name, alias: tp.alias };
+            t
+        },
+        'None => fail!("entity has no table declaration", index),
+    };
+    let fields = type_desc.fields(ty);
+    let columns = array.map(fields, fn(f) { member_column(ty, f.index) });
+    let result: EntityEntry = { index, ty, table, columns };
+    result
+};
+
+def collect_measures: Fn(Int, Type) -> Array(MeasureEntry) = fn(entity_index, ty) {
+    let fields = type_desc.fields(ty);
+    array.flat_map(fields, fn(f) {
+        match property.get_field_prop(ty, f.index, MeasureProperty) {
+            'Some(mp) => array.map(mp.measures, fn(info) {
+                let entry: MeasureEntry = {
+                    id: info.id,
+                    entity: entity_index,
+                    member: f.index,
+                    column: member_column(ty, f.index),
+                    aggregate: info.aggregate,
+                    distinct: info.distinct,
+                    authorized: info.authorized,
+                };
+                entry
+            }),
+            'None => [],
+        }
+    })
+};
+
+def find_computed: Fn(Option(ComputedProperty), String) -> Option(ComputedExpr) = fn(prop, dimension_id) {
+    match prop {
+        'Some(cp) => {
+            let found = array.filter(cp.exprs, fn(e) { e.dimension_id == dimension_id });
+            match array.get(found, 0) {
+                'Some(e) => 'Some(e),
+                'None => 'None,
+            }
+        },
+        'None => 'None,
+    }
+};
+
+def collect_dimensions: Fn(Int, Type) -> Array(DimensionEntry) = fn(entity_index, ty) {
+    let fields = type_desc.fields(ty);
+    array.flat_map(fields, fn(f) {
+        match property.get_field_prop(ty, f.index, DimensionProperty) {
+            'Some(dp) => array.map(dp.dimensions, fn(info) {
+                let computed_expr = find_computed(property.get_field_prop(ty, f.index, ComputedProperty), info.id);
+                let entry: DimensionEntry = {
+                    id: info.id,
+                    entity: entity_index,
+                    member: f.index,
+                    column: member_column(ty, f.index),
+                    computed: computed_expr,
+                    filterable: info.filterable,
+                    value_kind: info.value_kind,
+                    authorized: info.authorized,
+                };
+                entry
+            }),
+            'None => [],
+        }
+    })
+};
+
+def find_entity_index: Fn(Array(EntityEntry), Type) -> Option(Int) = fn(entities, ty) {
+    let found = array.filter(array.enumerate(entities), fn(p) { eq.equal@[Type](p.1.ty, ty) });
+    match array.get(found, 0) {
+        'Some(p) => 'Some(p.0),
+        'None => 'None,
+    }
+};
+
+def collect_relations: Fn(Int, Type, Array(EntityEntry)) -> Array(RelationEntry) = fn(from_index, ty, entities) {
+    match property.get_type_prop(ty, RelationProperty) {
+        'Some(rp) => array.map(rp.relations, fn(info) {
+            let target = match find_entity_index(entities, info.to) {
+                'Some(i) => i,
+                'None => fail!("relation target is not a listed entity", info.to),
+            };
+            let entry: RelationEntry = {
+                from: from_index,
+                to: target,
+                kind: info.kind,
+                join_kind: info.join_kind,
+                from_column: info.from_column,
+                to_column: info.to_column,
+            };
+            entry
+        }),
+        'None => [],
+    }
+};
+
+def check_unique: Fn(Array(String)) -> Bool = fn(ids) {
+    let _seen = array.fold(ids, [], fn(acc, id) {
+        if array.any(acc, fn(x) { x == id }) {
+            fail!("duplicate capability id", id)
+        } else {
+            array.push(acc, id)
+        }
+    });
+    'True
+};
+
+# ---------------- BFS：安全路径与可达性分类（prepare 阶段一次性） ----------------
+
+def set_at: for(A) Fn(Array(A), Int, A) -> Array(A) = fn(xs, i, v) {
+    array.map(array.enumerate(xs), fn(p) {
+        if p.0 == i {
+            v
+        } else {
+            p.1
+        }
+    })
+};
+
+def expand_safe: Fn(Array(Int), Array(RelationEntry), Array(Option(Array(Int)))) -> Array(Option(Array(Int))) = fn(frontier, relations, visited) {
+    array.fold(frontier, visited, fn(acc, node) {
+        array.fold(array.enumerate(relations), acc, fn(acc2, pair) {
+            let rel_index = pair.0;
+            let rel = pair.1;
+            let current = array.get(acc2, rel.to);
+            let is_new = match current {
+                'Some(inner) => match inner {
+                    'None => 'True,
+                    'Some(_) => 'False,
+                },
+                'None => 'False,
+            };
+            if rel.from == node && rel.kind == 'Safe && is_new {
+                let node_opt = array.get(acc2, node);
+                let node_path = match node_opt {
+                    'Some(inner) => match inner {
+                        'Some(path) => path,
+                        'None => [],
+                    },
+                    'None => [],
+                };
+                set_at(acc2, rel.to, 'Some(array.concat([node_path, [rel_index]])))
+            } else {
+                acc2
+            }
+        })
+    })
+};
+
+def bfs_loop: Fn(Int, Array(RelationEntry), Array(Int), Array(Option(Array(Int)))) -> Array(Option(Array(Int))) = fn(step, relations, frontier, visited) {
+    if step > 8 {
+        visited
+    } else {
+        let next = expand_safe(frontier, relations, visited);
+        let enumerated = array.enumerate(next);
+        let matched = array.filter(enumerated, fn(p) {
+            match p.1 {
+                'Some(path) => array.length(path) == step,
+                'None => 'False,
+            }
+        });
+        let next_frontier = array.map(matched, fn(p) { p.0 });
+        bfs_loop(step + 1, relations, next_frontier, next)
+    }
+};
+
+def expand_union: Fn(Array(Int), Array(RelationEntry), Array(Bool)) -> Array(Bool) = fn(frontier, relations, reachable) {
+    array.fold(frontier, reachable, fn(acc, node) {
+        array.fold(array.enumerate(relations), acc, fn(acc2, pair) {
+            let rel = pair.1;
+            let current = array.get(acc2, rel.to);
+            let is_new = match current {
+                'Some(b) => !b,
+                'None => 'True,
+            };
+            if rel.from == node && is_new {
+                set_at(acc2, rel.to, 'True)
+            } else {
+                acc2
+            }
+        })
+    })
+};
+
+def reach_loop: Fn(Int, Array(RelationEntry), Array(Int), Array(Bool)) -> Array(Bool) = fn(step, relations, frontier, reachable) {
+    if step > 8 {
+        reachable
+    } else {
+        let next = expand_union(frontier, relations, reachable);
+        let enumerated = array.enumerate(next);
+        let matched = array.filter(enumerated, fn(p) { p.1 == 'True });
+        let next_frontier = array.map(matched, fn(p) { p.0 });
+        reach_loop(step + 1, relations, next_frontier, next)
+    }
+};
+
+def build_paths_for: Fn(Int, Array(EntityEntry), Array(RelationEntry)) -> FromPaths = fn(from, entities, relations) {
+    let init: Array(Option(Array(Int))) = array.map(entities, fn(_e) { 'None });
+    let with_from = set_at(init, from, 'Some([]));
+    let safe_visited = bfs_loop(1, relations, [from], with_from);
+    let reach_init: Array(Bool) = array.map(entities, fn(_e) { 'False });
+    let reach_with_from = set_at(reach_init, from, 'True);
+    let union_reachable = reach_loop(1, relations, [from], reach_with_from);
+    let enumerated = array.enumerate(entities);
+    let relevant = array.filter(enumerated, fn(p) {
+        if p.0 == from {
+            'False
+        } else {
+            match array.get(union_reachable, p.0) {
+                'Some(b) => b,
+                'None => 'False,
+            }
+        }
+    });
+    let targets = array.map(relevant, fn(p) {
+        let safe_opt = array.get(safe_visited, p.0);
+        match safe_opt {
+            'Some(inner) => match inner {
+                'Some(path) => {
+                    let t: TargetPath = { to: p.0, edges: 'Some(path), fan_out_only: 'False };
+                    t
+                },
+                'None => {
+                    let t: TargetPath = { to: p.0, edges: 'None, fan_out_only: 'True };
+                    t
+                },
+            },
+            'None => {
+                let t: TargetPath = { to: p.0, edges: 'None, fan_out_only: 'True };
+                t
+            },
+        }
+    });
+    let result: FromPaths = { from, targets };
+    result
+};
+
+# ---------------- profile 编码/解码（payload 只存原始数据） ----------------
+
+def join_kind_name: Fn(qb.JoinKind) -> String = fn(k) {
+    match k {
+        'Inner => "inner",
+        'Left => "left",
+    }
+};
+
+def aggregate_name: Fn(qb.AggregateFunc) -> String = fn(a) {
+    match a {
+        'Count => "count",
+        'Sum => "sum",
+        'Avg => "avg",
+        'Min => "min",
+        'Max => "max",
+    }
+};
+
+def scalar_name: Fn(qb.ScalarFunc) -> String = fn(s) {
+    match s {
+        'Substr => "substr",
+        'Length => "length",
+        'Upper => "upper",
+        'Lower => "lower",
+        'Abs => "abs",
+    }
+};
+
+def join_kind_of: Fn(String) -> qb.JoinKind = fn(s) {
+    if s == "inner" {
+        'Inner
+    } else {
+        'Left
+    }
+};
+
+def aggregate_of: Fn(String) -> qb.AggregateFunc = fn(s) {
+    if s == "count" {
+        'Count
+    } else if s == "sum" {
+        'Sum
+    } else if s == "avg" {
+        'Avg
+    } else if s == "min" {
+        'Min
+    } else {
+        'Max
+    }
+};
+
+def scalar_of: Fn(String) -> qb.ScalarFunc = fn(s) {
+    if s == "substr" {
+        'Substr
+    } else if s == "length" {
+        'Length
+    } else if s == "upper" {
+        'Upper
+    } else if s == "lower" {
+        'Lower
+    } else {
+        'Abs
+    }
+};
+
+def profile_to_config: Fn(qb.PlanProfile) -> ProfileConfig = fn(p) {
+    let result: ProfileConfig = {
+        allow_filter: p.allow_filter,
+        allow_join: p.allow_join,
+        join_kinds: array.map(p.join_kinds, fn(k) { join_kind_name(k) }),
+        allow_aggregation: p.allow_aggregation,
+        aggregate_functions: array.map(p.aggregate_functions, fn(a) { aggregate_name(a) }),
+        allow_distinct: p.allow_distinct,
+        allow_group_by: p.allow_group_by,
+        allow_order_by: p.allow_order_by,
+        allow_limit: p.allow_limit,
+        scalar_functions: array.map(p.scalar_functions, fn(s) { scalar_name(s) }),
+    };
+    result
+};
+
+def config_to_profile: Fn(ProfileConfig) -> qb.PlanProfile = fn(c) {
+    let result: qb.PlanProfile = {
+        allow_filter: c.allow_filter,
+        allow_join: c.allow_join,
+        join_kinds: array.map(c.join_kinds, fn(s) { join_kind_of(s) }),
+        allow_aggregation: c.allow_aggregation,
+        aggregate_functions: array.map(c.aggregate_functions, fn(s) { aggregate_of(s) }),
+        allow_distinct: c.allow_distinct,
+        allow_group_by: c.allow_group_by,
+        allow_order_by: c.allow_order_by,
+        allow_limit: c.allow_limit,
+        scalar_functions: array.map(c.scalar_functions, fn(s) { scalar_of(s) }),
+    };
+    result
+};
+
+# ---------------- root provider：一次性 prepare，发布 KnowledgePayload ----------------
+
+def knowledge: Fn(String, qb.PlanProfile) -> Fn(Type, Option(KnowledgePayload)) -> KnowledgePayload = fn(revision, plan_profile) {
+    fn(root, _previous) {
+        let root_fields = type_desc.fields(root);
+        let entity_types = array.map(root_fields, fn(f) { type_desc.strip_attributes(f.ty) });
+        let entities = array.map(array.enumerate(entity_types), fn(p) { build_entity(p.0, p.1) });
+
+        let measures = array.flat_map(entities, fn(e) { collect_measures(e.index, e.ty) });
+        let dimensions = array.flat_map(entities, fn(e) { collect_dimensions(e.index, e.ty) });
+        let relations = array.flat_map(entities, fn(e) { collect_relations(e.index, e.ty, entities) });
+
+        let _measure_ids = check_unique(array.map(measures, fn(m) { m.id }));
+        let _dimension_ids = check_unique(array.map(dimensions, fn(d) { d.id }));
+
+        let paths = array.map(entities, fn(e) { build_paths_for(e.index, entities, relations) });
+        let profile_config = profile_to_config(plan_profile);
+
+        # 一次性准备好的 closure：hot path 只复用这些已发布行为。
+        let measure_expr: Fn(Int) -> qb.SelectExpr = fn(mi) {
+            let m = measures[mi];
+            let e = entities[m.entity];
+            let arg: qb.ValueExpr = 'Column({alias: e.table.alias, column: m.column});
+            let call: qb.AggCall = { func: m.aggregate, arg, distinct: m.distinct };
+            let expr: qb.SelectExpr = 'Agg(call);
+            expr
+        };
+        let dimension_expr: Fn(Int) -> qb.ValueExpr = fn(di) {
+            let d = dimensions[di];
+            let e = entities[d.entity];
+            match d.computed {
+                'Some(ce) => {
+                    let args = array.map(ce.args, fn(a) {
+                        match a {
+                            'Member(i) => {
+                                let c: qb.ValueExpr = 'Column({alias: e.table.alias, column: e.columns[i]});
+                                c
+                            },
+                            'Literal(v) => {
+                                let c: qb.ValueExpr = 'Value(v);
+                                c
+                            },
+                        }
+                    });
+                    let call: qb.ScalarCall = { func: ce.func, args };
+                    let expr: qb.ValueExpr = 'Scalar(call);
+                    expr
+                },
+                'None => {
+                    let expr: qb.ValueExpr = 'Column({alias: e.table.alias, column: d.column});
+                    expr
+                },
+            }
+        };
+
+        let payload: KnowledgePayload = {
+            revision,
+            entities,
+            measures,
+            dimensions,
+            relations,
+            paths,
+            profile_config,
+            measure_expr,
+            dimension_expr,
+        };
+        payload
+    }
+};
+
+# ---------------- lowering：prepared Fn(QueryRequest) -> Plan ----------------
+
+def find_measure: Fn(Array(MeasureEntry), String) -> Option(Int) = fn(measures, id) {
+    let found = array.filter(array.enumerate(measures), fn(p) { p.1.id == id });
+    match array.get(found, 0) {
+        'Some(p) => 'Some(p.0),
+        'None => 'None,
+    }
+};
+
+def find_dimension: Fn(Array(DimensionEntry), String) -> Option(Int) = fn(dimensions, id) {
+    let found = array.filter(array.enumerate(dimensions), fn(p) { p.1.id == id });
+    match array.get(found, 0) {
+        'Some(p) => 'Some(p.0),
+        'None => 'None,
+    }
+};
+
+def find_path: Fn(Array(FromPaths), Int, Int) -> Option(Array(Int)) = fn(paths, from, to) {
+    match array.find(paths, fn(fp) { fp.from == from }) {
+        'Some(fp) => match array.find(fp.targets, fn(tp) { tp.to == to }) {
+            'Some(tp) => tp.edges,
+            'None => 'None,
+        },
+        'None => 'None,
+    }
+};
+
+def dedup_edges: Fn(Array(Int)) -> Array(Int) = fn(edges) {
+    array.fold(edges, [], fn(acc, e) {
+        if array.any(acc, fn(x) { x == e }) {
+            acc
+        } else {
+            array.push(acc, e)
+        }
+    })
+};
+
+def edge_to_join: Fn(Int, Array(RelationEntry), Array(EntityEntry)) -> qb.Join = fn(edge_index, relations, entities) {
+    let rel = relations[edge_index];
+    let from_alias = entities[rel.from].table.alias;
+    let to_table = entities[rel.to].table;
+    let left: qb.ColumnRef = { alias: from_alias, column: rel.from_column };
+    let right: qb.ColumnRef = { alias: to_table.alias, column: rel.to_column };
+    let join: qb.Join = {
+        kind: rel.join_kind,
+        table: to_table,
+        on: [{left, right}],
+    };
+    join
+};
+
+def to_compare_op: Fn(FilterOp) -> qb.CompareOp = fn(op) {
+    match op {
+        'Eq => 'Eq,
+        'Ge => 'Ge,
+        'Le => 'Le,
+    }
+};
+
+def to_order_dir: Fn(OrderDirection) -> qb.OrderDir = fn(d) {
+    match d {
+        'Asc => 'Asc,
+        'Desc => 'Desc,
+    }
+};
+
+def val_kind: Fn(qb.Val) -> ValueKind = fn(v) {
+    match v {
+        'String(_) => 'Text,
+        'Int(_) => 'Number,
+        'Float(_) => 'Number,
+        'Bool(_) => 'Flag,
+    }
+};
+
+# 筛选值规则：Text 与 Number 都支持 Eq/Ge/Le（Text 沿用 String 字典序语义）；
+# Flag 只允许 Eq。类型必须匹配：Text 维度只能用 String 值、Number 维度只能用
+# Int/Float 值、Flag 维度只能用 Bool 值，不能把 Text 伪装成 Number。
+def check_filter_value: Fn(ValueKind, FilterOp, qb.Val) -> Bool = fn(kind, op, value) {
+    let vk = val_kind(value);
+    match op {
+        'Eq => {
+            if kind == vk {
+                'True
+            } else {
+                fail!("invalid filter value", value)
+            }
+        },
+        'Ge => {
+            if kind == 'Text && vk == 'Text {
+                'True
+            } else if kind == 'Number && vk == 'Number {
+                'True
+            } else {
+                fail!("invalid filter value for range comparison", value)
+            }
+        },
+        'Le => {
+            if kind == 'Text && vk == 'Text {
+                'True
+            } else if kind == 'Number && vk == 'Number {
+                'True
+            } else {
+                fail!("invalid filter value for range comparison", value)
+            }
+        },
+    }
+};
+
+def check_authorized_measure: Fn(MeasureEntry) -> Bool = fn(m) {
+    if m.authorized {
+        'True
+    } else {
+        fail!("unauthorized measure", m.id)
+    }
+};
+
+def check_authorized_dimension: Fn(DimensionEntry) -> Bool = fn(d) {
+    if d.authorized {
+        'True
+    } else {
+        fail!("unauthorized dimension", d.id)
+    }
+};
+
+def check_measure_input: Fn(MeasureRequest) -> Bool = fn(mr) {
+    if mr.input.weight >= 0.0 && mr.input.weight < 1e9 {
+        'True
+    } else {
+        fail!("invalid measure input", mr.id)
+    }
+};
+
+def check_dimension_input: Fn(DimensionRequest) -> Bool = fn(dr) {
+    if dr.input.hint != "" {
+        'True
+    } else {
+        fail!("invalid dimension input", dr.id)
+    }
+};
+
+def lower_with: Fn(KnowledgePayload, QueryRequest) -> qb.Plan = fn(payload, req) {
+    # 1. 独立解析并授权每项 measure 能力，校验有类型输入
+    let measure_indices = array.map(req.measures, fn(mr) {
+        match find_measure(payload.measures, mr.id) {
+            'Some(i) => i,
+            'None => fail!("unknown measure", mr.id, mr.subject),
+        }
+    });
+    let _measure_auth = array.map(measure_indices, fn(mi) { check_authorized_measure(payload.measures[mi]) });
+    let _measure_input = array.map(req.measures, fn(mr) { check_measure_input(mr) });
+
+    # 2. base grain 由 measure 决定；多个 measure 必须 grain 兼容
+    let base_entity = match array.get(measure_indices, 0) {
+        'Some(mi) => payload.measures[mi].entity,
+        'None => fail!("request must select at least one measure"),
+    };
+    let _grain_checks = array.map(measure_indices, fn(mi) {
+        let m = payload.measures[mi];
+        if m.entity == base_entity {
+            'True
+        } else {
+            fail!("measure grain conflict", m.id)
+        }
+    });
+
+    # 3. 独立解析并授权每项 dimension 能力
+    let dimension_indices = array.map(req.dimensions, fn(dr) {
+        match find_dimension(payload.dimensions, dr.id) {
+            'Some(i) => i,
+            'None => fail!("unknown dimension", dr.id, dr.subject),
+        }
+    });
+    let _dimension_auth = array.map(dimension_indices, fn(di) { check_authorized_dimension(payload.dimensions[di]) });
+    let _dimension_input = array.map(req.dimensions, fn(dr) { check_dimension_input(dr) });
+
+    # 4. 有序投影：每个请求恰有一个对应投影
+    let projection_measures = array.map(array.enumerate(measure_indices), fn(p) {
+        let item: qb.ProjectItem = { expr: payload.measure_expr(p.1), alias: `m\{p.0}` };
+        item
+    });
+    let projection_dimensions = array.map(array.enumerate(dimension_indices), fn(p) {
+        let item: qb.ProjectItem = { expr: 'Value(payload.dimension_expr(p.1)), alias: `d\{p.0}` };
+        item
+    });
+    let projection = array.concat([projection_measures, projection_dimensions]);
+
+    # 5. 与维度一致的 grouping
+    let group_by = array.map(dimension_indices, fn(di) { payload.dimension_expr(di) });
+
+    # 6. 有序 filter：computed dimension 复用同一规范表达式
+    let filter_exprs: Array(qb.BoolExpr) = array.map(req.filters, fn(fr) {
+        let di = match find_dimension(payload.dimensions, fr.id) {
+            'Some(i) => i,
+            'None => fail!("unknown filter dimension", fr.id, fr.subject),
+        };
+        let d = payload.dimensions[di];
+        let _auth = check_authorized_dimension(d);
+        let _cap = if d.filterable {
+            'True
+        } else {
+            fail!("missing filter capability", d.id)
+        };
+        let _value = check_filter_value(d.value_kind, fr.op, fr.input);
+        let left = payload.dimension_expr(di);
+        let right: qb.ValueExpr = 'Value(fr.input);
+        let cmp: qb.BoolExpr = 'Compare({op: to_compare_op(fr.op), left, right});
+        cmp
+    });
+    let filter_opt: Option(qb.BoolExpr) = match array.length(filter_exprs) {
+        0 => 'None,
+        1 => 'Some(filter_exprs[0]),
+        _ => {
+            let and_expr: qb.BoolExpr = 'And(filter_exprs);
+            'Some(and_expr)
+        },
+    };
+
+    # 7. 推导维度所需实体并选择安全关系（路径覆盖投影与筛选需求）
+    let dim_path_edges = array.flat_map(dimension_indices, fn(di) {
+        let d = payload.dimensions[di];
+        if d.entity == base_entity {
+            []
+        } else {
+            match find_path(payload.paths, base_entity, d.entity) {
+                'Some(edges) => edges,
+                'None => fail!("dimension not safely reachable", d.id),
+            }
+        }
+    });
+    let filter_path_edges = array.flat_map(req.filters, fn(fr) {
+        match find_dimension(payload.dimensions, fr.id) {
+            'Some(di) => {
+                let d = payload.dimensions[di];
+                if d.entity == base_entity {
+                    []
+                } else {
+                    match find_path(payload.paths, base_entity, d.entity) {
+                        'Some(edges) => edges,
+                        'None => fail!("filter dimension not safely reachable", fr.id),
+                    }
+                }
+            },
+            'None => [],
+        }
+    });
+    let needed_edges = dedup_edges(array.concat([dim_path_edges, filter_path_edges]));
+    let joins = array.map(needed_edges, fn(e) { edge_to_join(e, payload.relations, payload.entities) });
+
+    # 8. ordering 只能引用本请求已经选择的投影
+    let order_by = array.map(req.ordering, fn(or) {
+        match or.target {
+            'Measure(id) => {
+                let mi = match array.find(measure_indices, fn(mi2) { payload.measures[mi2].id == id }) {
+                    'Some(x) => x,
+                    'None => fail!("unrequested ordering target", id),
+                };
+                let item: qb.OrderItem = { expr: payload.measure_expr(mi), dir: to_order_dir(or.direction) };
+                item
+            },
+            'Dimension(id) => {
+                let di = match array.find(dimension_indices, fn(di2) { payload.dimensions[di2].id == id }) {
+                    'Some(x) => x,
+                    'None => fail!("unrequested ordering target", id),
+                };
+                let item: qb.OrderItem = { expr: 'Value(payload.dimension_expr(di)), dir: to_order_dir(or.direction) };
+                item
+            },
+        }
+    });
+
+    # 9. limit 必须是正整数（Top N）
+    let limit = match req.limit {
+        'Some(n) => {
+            if n > 0 {
+                'Some(n)
+            } else {
+                fail!("limit must be a positive integer", n)
+            }
+        },
+        'None => 'None,
+    };
+
+    # 10. 组装 Plan 并调用 QueryBuilder 的 profile 验证
+    let profile = config_to_profile(payload.profile_config);
+    let plan: qb.Plan = {
+        revision: payload.revision,
+        source: payload.entities[base_entity].table,
+        joins,
+        projection,
+        filter: filter_opt,
+        group_by,
+        order_by,
+        limit,
+    };
+    qb.validate(profile, plan)
+};
+
+export {
+    # vocabulary / request
+    MeasureId,
+    DimensionId,
+    Subject,
+    FilterOp,
+    OrderDirection,
+    RelationKind,
+    ValueKind,
+    MeasureInput,
+    DimensionInput,
+    FilterInput,
+    MeasureRequest,
+    DimensionRequest,
+    FilterRequest,
+    OrderTarget,
+    OrderRequest,
+    QueryRequest,
+    # property carriers
+    TableProperty,
+    ColumnProperty,
+    MeasureProperty,
+    MeasureInfo,
+    DimensionProperty,
+    DimensionInfo,
+    ComputedArg,
+    ComputedProperty,
+    RelationInfo,
+    RelationProperty,
+    # payload
+    EntityEntry,
+    MeasureEntry,
+    ComputedExpr,
+    DimensionEntry,
+    RelationEntry,
+    TargetPath,
+    FromPaths,
+    ProfileConfig,
+    KnowledgePayload,
+    # decorator builders
+    table,
+    column,
+    measure,
+    dimension,
+    computed,
+    relation,
+    # profile helpers
+    profile_to_config,
+    config_to_profile,
+    join_kind_of,
+    aggregate_of,
+    scalar_of,
+    # prepared payload access
+    knowledge,
+    lower_with,
+    # helpers (verification / tests)
+    find_measure,
+    find_dimension,
+    find_path,
+    check_filter_value,
+    member_column,
+};

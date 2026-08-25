@@ -1,168 +1,128 @@
-# QueryBuilder 设计说明、验证结果与限制
+# QueryBuilder 设计说明（NOTES）
 
-## 设计选择
+## 1. 设计选择
 
-### 标识符与用户值分离
+### 类型分解
 
-SQL 标识符用名义包装类型 `Ident`（`struct { text: String }`），运行时值用封闭
-enum `Val`（String/Int/Float/Bool，无 Bytes）。`ident`/`source`/`col_ref`/
-`col_expr` 构造器在构造点校验标识符并 `fail!`；`validate` 仍在 Plan 上重新检查
-全部标识符，因此即使调用方绕过安全构造器直接构造 struct，非法标识符也会在
-验证/具体化边界被拒绝。这满足 DESIGN.md「SQL 标识符与用户值必须在类型和
-lowering 路径上分开」。
+- 公共类型集中在 `src/types.telora`，全部是封闭的具名声明；`src/lib.telora`
+  是唯一公共入口并 re-export 全部公共类型与函数。
+- 枚举 variant payload 是单个具名类型（语言约束：variant payload 必须是一份
+  Type metadata，不能是多个参数或匿名 tuple）。因此 `ScalarCall`、`Comparison`
+  是显式 struct：`'Scalar(ScalarCall)`、`'Compare(Comparison)`。
+- `ValueExpr`（列/值/标量）与 `BoolExpr`（比较/And/Or/Not）分离，使 filter
+  在结构上必须是布尔表达式，投影/分组使用 `ValueExpr`。
+- `SelectExpr = 'Value(ValueExpr) | 'Agg(AggCall)` 让聚合只出现在投影与排序中；
+  `OrderItem.expr: SelectExpr` 使 ORDER BY 可以结构化排序聚合结果
+  （Top N：`ORDER BY count(...) DESC, dimension ASC`），不使用预渲染 SQL 或
+  物理裸列冒充聚合结果。
+- 标识符与用户值分离：表名/别名/列名是 String 字段（经过
+  `^[A-Za-z_][A-Za-z0-9_]*$` 校验并以双引号引号输出）；动态数据只能是
+  `Val`，一律进入 bindings。
 
-### 比较与逻辑算子作为标量函数
+### 验证与失败模型
 
-`Expr` 只需要四种变体（Column/Literal/ScalarCall/AggCall）。把
-`'Eq/'Ne/'Lt/'Le/'Gt/'Ge/'And/'Or/'Not` 放进 `ScalarFunction` 后，filter 可以
-统一表达为标量调用，同时 profile 能细化「允许哪些比较/逻辑算子」。渲染时按
-`ScalarKind`（Infix/Prefix/Function）生成 `(left op right)`、`(NOT expr)` 或
-`name(args...)`，并始终加括号避免优先级歧义。`Substr` 也在 `ScalarFunction`
-中，支持 `substr(value, start)` 与 `substr(value, start, length)` 两种形式
-（2 或 3 个参数），覆盖 `substr(orders.created_at, 1, 7)` 这类按月截取的用法。
+- 按 DESIGN.md 要求，验证能力是 fail-based：`validate(profile, plan)` 返回
+  原 Plan，发现 profile 越界 / 非法结构 / 无效标识符 / 未绑定值时 `fail!`，
+  不发布部分 Query。
+- 失败消息带类别前缀：`profile:`（越界算子）、`structure:`（非法结构/无效
+  标识符/未知别名/标量 arity/AND/OR 元素数/limit 非负）、`transform:`
+  （本版本防御性路径）。
+- 同时提供纯 Bool 谓词 `operators` / `profile_accepts` / `plan_within_profile`，
+  供需要非失败式判断的调用方使用（例如 verify 与测试断言）。
+- 校验内容：
+  - 标识符词法（regex 整串匹配，模块级编译一次）；
+  - 列引用别名必须已知（基础源别名 + 全部 join 别名），别名不重复；
+  - `Substr` 严格 2/3 参，`Length/Upper/Lower/Abs` 严格 1 参（包括排序表达式
+    中的标量调用）；
+  - `And`/`Or` 至少 2 个操作数；
+  - `limit` 必须为正整数（Top N 语义；拒绝 `limit <= 0`，避免 SQLite
+    `LIMIT -1` 退化为无限制）；
+  - profile 覆盖：filter/join/aggregation/distinct/group/order/limit 开关、
+    join kind、aggregate function、scalar function 细化；聚合/distinct/scalar
+    能力同时扫描投影与排序表达式。
+- 聚合一致性（如 GROUP BY 与投影列的 SQL 语义关系）交由 SQLite 语义，不做
+  额外限制：SQLite 允许无 GROUP BY 的整表聚合，也允许 GROUP BY 下选择任意
+  行的非聚合列。
 
-### allow_distinct 语义
+### SQLite 具体化
 
-`PlanProfile.allow_distinct` 只约束 `AggCall.distinct`。为 `'False` 时，
-`validate` 以 profile violation（`'Profile`）拒绝任何 `distinct = 'True` 的
-聚合调用。本 package 不提供顶层 `SELECT DISTINCT` 算子，因此该开关不涉及
-投影级去重。
+- 渲染使用 `Fragment {sql, bindings}` 中间值：每个渲染函数返回 SQL 片段与
+  该片段内按源码顺序收集的绑定值；组合时同步拼接，保证占位符与 bindings
+  一一对应。
+- 规范顺序：`SELECT / FROM / JOIN / WHERE / GROUP BY / ORDER BY / LIMIT`。
+- 标识符输出为 `"alias"."column"` 双引号形式（符合 SQLite 且规避保留字）。
+- 所有值（filter 值、substr 参数、limit 值）都渲染为 `?` 并进入 bindings。
+- `LIMIT ?` 绑定 Int；`count(distinct ...)` 由 `AggCall.distinct` 控制。
 
-### 结构化等值连接
+### 模块布局
 
-`Join.on` 是 `Array(EquiCondition)`（列对），不接受预渲染 SQL 片段，也不携带
-用户值；ON 子句因此不可能引入绑定或注入。join 保留声明顺序。
-
-### Limit 也是绑定值
-
-`Plan.limit: Option(Int)` 渲染为 `LIMIT ?`，值进入 bindings。这样所有动态数据
-（字面量 + limit）都走参数化路径，SQL 文本不含任何用户值。
-
-### 确定性的来源
-
-渲染完全按 Plan 中数组的声明顺序遍历：projections、joins、group_by、
-ordering；bindings 按 SQL 文本中 `?` 出现的顺序收集（SELECT 先、WHERE 其次、
-GROUP BY/ORDER BY 之后、LIMIT 最后）。不使用 Dict 迭代、hash 或任何无序结构，
-因此同一 Plan 必然逐字节产生同一 SQL 与同一 bindings。
-
-### 验证失败分类
-
-`ValidationIssue` 的四个变体对应 DESIGN.md 教程第 5 点的三个来源，并额外区分
-标识符：
-
-- `'Profile`：profile 越界（join 种类、聚合/标量函数、filter/group/order/
-  limit/distinct 开关）。
-- `'Structure`：非法结构（空投影、负 limit、未知源别名、深度超限、聚合/标量
-  参数错误、join 别名冲突）。
-- `'Identifier`：非法 SQL 标识符。
-- `'Transform`：SQLite 具体化失败。当前只有 SQLite 后端且验证覆盖全部结构
-  约束，此类别实际不会触发；保留它以便未来扩展多后端时区分「结构合法但该
-  后端无法具体化」。
-
-`validate` 是纯能力，返回 `Result(Plan, ValidationIssue)`；`transform_sqlite`
-内部先 `validate`，违规时 `fail!` 并携带分类消息，不发布部分 Query。
-
-### 深度上限
-
-表达式渲染与验证使用递归；Telora 要求算法暴露语义深度界限，不能依赖 Host
-fuel。因此 `max_expr_depth = 32` 作为公共常量导出，`validate` 在结构检查中
-拒绝超过上限的 Plan。上层可据此把可接受的深度写成自己的契约。
-
-### 无多后端抽象
-
-DESIGN.md 明确本轮只实现 SQLite，不要求 PostgreSQL/MySQL 或其他后端，也不
-要求提前抽象多后端插件协议。`transform_sqlite` 是单一具体化路径；`'Transform`
-类别与 `PlanProfile` 的显式能力声明为未来扩展预留了接口形状，但本轮不实现
-插件机制。
-
-## 验证结果
-
-按 GOAL.md 的验证命令逐条执行：
-
-```text
-./bin/telora run main -C query-builder
-# sql: SELECT c.country AS country, count(*) AS order_count, sum(o.total) AS total_revenue FROM orders AS o INNER JOIN customers AS c ON o.customer_id = c.id WHERE (o.total > ?) GROUP BY o.customer_id, c.country ORDER BY sum(o.total) DESC LIMIT ?
-# bindings: [50, 10]
+```
+src/types.telora      公共类型
+src/validate.telora   校验、operators、profile_accepts、validate、full_profile
+src/sqlite.telora     Fragment 渲染、transform_sqlite、build_query
+src/lib.telora        公共 re-export（外部依赖者导入 query-builder/lib.telora）
+src/bin/main.telora   合法 Plan -> 参数化 Query 展示
+src/bin/verify.telora profile 覆盖、顺序、确定性验证
+src/bin/invalid.telora 非法 Plan：诊断且无 Query
+tests/query-builder.telora 公共契约检查
 ```
 
-```text
-./bin/telora run verify -C query-builder
-# determinism: ok / expected_sql: ok / expected_bindings: ok /
-# no_inline_values: ok / clause_order: ok / standard_accepts: ok /
-# select_profile_accepts_simple: ok / select_profile_rejects_join: ok /
-# read_profile_rejects_aggregate: ok /
-# scalar_profile_rejects_function: ok / identifier_violation: ok /
-# structure_violation: ok / unknown_source_violation: ok /
-# substr_rendering: ok / substr_arity: ok / allow_distinct_semantics: ok
-# verify: 16 checks passed
-```
+## 2. 验证结果
 
-```text
-./bin/telora run invalid -C query-builder --best-effort
-# 三条 error 诊断（profile violation: joins are not allowed by profile；
-# profile violation: an aggregate function is not allowed by profile；
-# plan structure violation: a column reference uses an unknown source alias）
-# summary: status "error"，非零退出，无 Entry output
-```
+以下命令全部按 GOAL.md 验证通过（最后一次运行结果，含 Host 反馈修订后重验）：
 
-```text
-./bin/telora check @test/query-builder.telora -C query-builder
-# summary: status "ok"
-```
+- `./bin/telora run main -C query-builder`
+  输出 `revision: demo-orders-1`、`profile: full (plan accepted: true)`、
+  SQL 与 `bindings: [1, 3, 100, "gold", 25]`。ORDER BY 展示聚合降序
+  （`count(distinct "o"."id") DESC`）+ 维度升序（`"c"."name" ASC`）。
+- `./bin/telora run verify -C query-builder`
+  输出 `verify: all expectations passed`，覆盖：
+  - 确定性（两次转换 SQL/bindings 逐字节一致）；
+  - 规范顺序（期望 SQL 与绑定序列精确匹配）；
+  - operators() 摘要（join_kinds=[Left], aggs=[Count], scalars=[Substr]）；
+  - profile 覆盖（full 接受；受限 profile 拒绝对应越界能力；
+    minimal profile 接受 simple Plan）；
+  - Top N 回归：ORDER BY 聚合降序 + 维度升序的 SQL/绑定逐字节确定；
+    operators/profile 识别排序表达式中的聚合、distinct、scalar 能力；
+    非法排序表达式由 invalid 演示；
+  - limit 正整数语义（`limit = 1` 通过，`limit <= 0` 由 invalid 演示）。
+- `./bin/telora run invalid -C query-builder --best-effort`
+  输出 8 条 `telora.run/v1` 诊断（`structure: scalar call has invalid arity`
+  （投影与排序各一条）、`structure: invalid SQL identifier`、
+  `structure: column references unknown alias`、
+  `profile: distinct aggregate not allowed`、`profile: join not allowed`、
+  `structure: limit must be a positive integer`，以及 output 的未知别名失败），
+  summary `status: "error"`，无 Entry effect。
+- `./bin/telora check @test/query-builder.telora -C query-builder`
+  summary `status: "ok"`，覆盖公共类型构造、full_profile 内容、
+  operators() 摘要、profile 决策、validate 返回原 Plan、transform 精确 SQL
+  与绑定、确定性、profile 不改变语义、多条件 join、bool 表达式渲染、
+  占位符数与绑定数一致、ORDER BY 聚合/scalar 回归、limit 正整数。
+- `./bin/telora query exports @bin/main.telora -C query-builder`
+  返回 `output: String`。
 
-```text
-./bin/telora query exports @bin/main.telora -C query-builder
-# output: String
-```
+## 3. 反馈修订记录
 
-额外验证（探针，已删除）：
+Host 反馈（`qb-feedback`）要求两个阻断修复，均已落实并重验：
 
-- `LEFT JOIN`、`COUNT(DISTINCT col)`、String/Float/Bool 字面量、`coalesce`
-  多参渲染正确；占位符数量与 bindings 数量一致。
-- 深度恰好等于上限（32）被接受，超过上限（41）被 `validate` 拒绝。
+1. **排序必须能引用聚合结果**：`OrderItem.expr` 由 `ValueExpr` 改为 `SelectExpr`；
+   `operators`/profile 对聚合、distinct、scalar 能力的识别同时扫描投影与排序
+   表达式；新增回归（聚合降序+维度升序、排序中的 scalar、非法排序表达式失败）。
+2. **Top N 正整数语义**：`validate` 与 `transform_sqlite` 拒绝 `limit <= 0`
+   （`structure: limit must be a positive integer`）。
+3. 文档同步：修正教程中 `allow_distinct` 示例矛盾；明确空细化数组语义、
+   单个筛选直接用 `BoolExpr`、`joins` 顺序、order_by 表达式边界与 eDSL
+   “只能排序已选投影”职责。
 
-`tests/query-builder.telora` 包含 26 个可执行契约检查，覆盖：validate 成功、
-精确 SQL/bindings、确定性、绑定类型、占位符计数、各 profile 的接受/拒绝、
-join kind 细化、标量函数细化、COUNT(*) + distinct、allow_distinct 语义、
-Substr 渲染与元数（2/3 参接受，1/4 参拒绝）、revision 原样保留（String，
-如 `"logistics-ontology-v1"`）、标量元数、负 limit、非法标识符、未知源
-别名、空投影。
+## 4. 限制与后续
 
-## 反馈修订
-
-按 Host `qb-feedback` 完成以下修订并重验：
-
-1. `ScalarFunction` 增加 `'Substr`：`validate` 只接受 2 或 3 个参数，
-   `transform_sqlite` 确定性渲染为 `substr(value, start[, length])`；profile
-   白名单、公共契约、教程和测试已同步覆盖。
-2. 明确 `PlanProfile.allow_distinct` 只约束 `AggCall.distinct`；为 `'False`
-   时 `validate` 以 `'Profile` violation 拒绝 `distinct = 'True` 的聚合，且
-   不引入顶层 `SELECT DISTINCT` 算子。
-3. 文档明确导入边界：包内模块/测试用 `@src`，外部依赖 crate 用
-   `import "query-builder/lib.telora" as qb;`（依赖名以 manifest 为准）。
-
-第二次 Host review 追加一项并已完成：
-
-4. `Plan.revision` 从 `Int` 改为 `String`：题面只要求 Plan 完整保留
-   knowledge revision，并未规定它是 `Int`；Ent-1 要求最终 Plan 的 revision
-   为 `"logistics-ontology-v1"`。已同步更新构造、示例、测试、教程和公共
-   契约；`validate` 与 `transform_sqlite` 均原样保留 revision，不引入额外
-   字段或外部备注绕过 Plan 本身的 revision 契约。
-
-非阻塞建议（profile helper、projection alias 唯一性、`read_profile` 教程
-补充）按反馈未在本轮扩展。
-
-## 限制
-
-- 只有 SQLite 后端；`Query.sql` 的方言细节（如 `?` 占位符、`INNER JOIN` /
-  `LEFT JOIN` 拼写、`LIMIT ?`）仅对 SQLite 有效。
-- 标识符为单段 `[A-Za-z_][A-Za-z0-9_]*`；不支持 schema 限定名（如
-  `main.orders`）、带引号标识符或 Unicode 标识符。
-- `Val` 不含 Bytes（DESIGN.md 明确本轮不需要）。
-- 无子查询、CTE、`DISTINCT` 投影关键字、`HAVING`、`OFFSET` 等算子；需要时
-  属于后续轮次的 vocabulary 扩展。
-- `revision` 是 `String`，仅原样保留（例如 Ent-1 的
-  `"logistics-ontology-v1"`），不参与验证或具体化。
-- `'Transform` 失败类别当前无实际触发路径（仅 SQLite 后端且验证覆盖完整）；
-  多后端支持属于未来工作。
-- 表达式的递归深度受 `max_expr_depth`（32）限制。
+- 只实现 SQLite；`Val` 不含 Bytes（公共 JSON/codec 边界应排除 Bytes）。
+- 没有顶层 `SELECT DISTINCT` 算子；`allow_distinct` 只约束聚合 distinct。
+- 标量 vocabulary 为 `Substr/Length/Upper/Lower/Abs`；聚合为
+  `Count/Sum/Avg/Min/Max`。扩展 vocabulary 需同步扩展 profile 细化与校验。
+- join ON 的别名检查是“已知别名全集”检查（允许引用后续 join 的别名）；
+  更严格的“只能引用已加入表”约束留给执行层。
+- `transform:` 失败路径是防御性的：当前封闭 vocabulary 下，结构合法的 Plan
+  均可被 SQLite 具体化。
+- 不使用递归函数；所有遍历都用 `array.fold` / `array.all` / `array.any` 表达，
+  无 fuel 深度依赖。

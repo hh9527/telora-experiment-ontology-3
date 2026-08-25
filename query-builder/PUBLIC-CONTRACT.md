@@ -1,183 +1,197 @@
 # QueryBuilder 公共契约
 
-本文件描述 `query-builder` package 的稳定公共类型、能力与保证。它是领域无关
-的基础 package：只处理标准 Plan 算子、PlanProfile、验证和 SQLite 具体化，
-不包含 ontology 概念或企业领域事实。
+本文档描述 QueryBuilder 的稳定公共边界。外部依赖者导入
+`query-builder/lib.telora`（manifest 依赖名），不导入 package 私有的 `@src` 路径。
+内部模块布局、实现算法与辅助函数不是本契约的一部分。
 
-## 导入边界
+## 1. 目标与边界
 
-本 package 内的模块和测试使用 `@src` 源码根路径：
+- 领域无关：不包含 ontology、企业实体、指标、维度或查询题面概念。
+- 方言：本轮只实现 SQLite 的 `Plan -> Query` 具体化，不扩展其他 SQL 后端。
+- 公共 API 不使用 `Any`、`Dyn`、native 声明，也不以 String 充当所有语义身份。
+- 运行时值只能作为有类型绑定值（`Val`）进入 bindings；SQL 标识符与用户值在
+  类型与 lowering 路径上分离。
 
-```telora
-import "@src/lib.telora" as qb;
-```
-
-外部依赖 crate 必须使用 manifest 固定的依赖名（依赖名以 manifest 为准，
-示例中为 `query-builder`），不能照抄 `@src`：
-
-```telora
-import "query-builder/lib.telora" as qb;
-```
-
-公共入口是 `@src/lib.telora`（也按模块 `@src/types.telora`、
-`@src/profile.telora`、`@src/validate.telora`、`@src/render.telora` 提供）。
-
-## 稳定公共类型
+## 2. 公共类型
 
 ```telora
-# 运行时绑定值（不含 Bytes）
 type Val = enum {
-    'String(String),
-    'Int(Int),
-    'Float(Float),
-    'Bool(Bool),
+    'String(String), 'Int(Int), 'Float(Float), 'Bool(Bool),
 };
 
-# 具体化结果
 type Query = struct {
     sql: String,
     bindings: Array(Val),
 };
 
-# 校验后的 SQL 标识符（单段，[A-Za-z_][A-Za-z0-9_]*）
-type Ident = struct { text: String };
-
-type Source = struct { name: Ident, alias: Ident };
-type ColumnRef = struct { source: Ident, column: Ident };
-
-type ScalarFunction = enum {
-    'Abs, 'Round, 'Floor, 'Ceil,
-    'Lower, 'Upper, 'Length, 'Trim, 'Substr, 'Coalesce,
-    'Eq, 'Ne, 'Lt, 'Le, 'Gt, 'Ge,
-    'And, 'Or, 'Not,
-};
-type AggFunction = enum { 'Count, 'Sum, 'Avg, 'Min, 'Max };
-
-type AggCall = struct {
-    function: AggFunction,
-    arg: Option(Expr),       # 'None 仅用于 COUNT(*)
-    distinct: Bool,
-};
-type ScalarCall = struct {
-    function: ScalarFunction,
-    args: Array(Expr),
-};
-type Expr = enum {
-    'Column(ColumnRef),
-    'Literal(Val),
-    'ScalarCall(ScalarCall),
-    'AggCall(AggCall),
-};
-
+type ColumnRef = struct { alias: String, column: String };
+type TableSource = struct { name: String, alias: String };
 type JoinKind = enum { 'Inner, 'Left };
 type EquiCondition = struct { left: ColumnRef, right: ColumnRef };
-type Join = struct {
-    kind: JoinKind,
-    right: Source,
-    on: Array(EquiCondition),
+type Join = struct { kind: JoinKind, table: TableSource, on: Array(EquiCondition) };
+
+type ScalarFunc = enum { 'Substr, 'Length, 'Upper, 'Lower, 'Abs };
+type ScalarCall = struct { func: ScalarFunc, args: Array(ValueExpr) };
+type ValueExpr = enum {
+    'Column(ColumnRef),
+    'Value(Val),
+    'Scalar(ScalarCall),
 };
-type OrderDirection = enum { 'Asc, 'Desc };
-type OrderItem = struct { expr: Expr, direction: OrderDirection };
-type Projection = struct { expr: Expr, alias: Ident };
+
+type CompareOp = enum { 'Eq, 'Ne, 'Lt, 'Le, 'Gt, 'Ge };
+type Comparison = struct { op: CompareOp, left: ValueExpr, right: ValueExpr };
+type BoolExpr = enum {
+    'Compare(Comparison),
+    'And(Array(BoolExpr)),
+    'Or(Array(BoolExpr)),
+    'Not(BoolExpr),
+};
+
+type AggregateFunc = enum { 'Count, 'Sum, 'Avg, 'Min, 'Max };
+type AggCall = struct { func: AggregateFunc, arg: ValueExpr, distinct: Bool };
+type SelectExpr = enum { 'Value(ValueExpr), 'Agg(AggCall) };
+type ProjectItem = struct { expr: SelectExpr, alias: String };
+type OrderDir = enum { 'Asc, 'Desc };
+# 排序表达式覆盖 SelectExpr：可排序值表达式（列/绑定值/标量）或聚合结果。
+type OrderItem = struct { expr: SelectExpr, dir: OrderDir };
 
 type Plan = struct {
     revision: String,
-    source: Source,
-    projections: Array(Projection),
-    filter: Option(Expr),
+    source: TableSource,
     joins: Array(Join),
-    group_by: Array(Expr),
-    ordering: Array(OrderItem),
+    projection: Array(ProjectItem),
+    filter: Option(BoolExpr),
+    group_by: Array(ValueExpr),
+    order_by: Array(OrderItem),
     limit: Option(Int),
 };
 
 type PlanProfile = struct {
-    allow_joins: Bool,
-    join_kinds: Array(JoinKind),
     allow_filter: Bool,
+    allow_join: Bool,
+    join_kinds: Array(JoinKind),
+    allow_aggregation: Bool,
+    aggregate_functions: Array(AggregateFunc),
+    allow_distinct: Bool,
     allow_group_by: Bool,
     allow_order_by: Bool,
     allow_limit: Bool,
-    allow_distinct: Bool,
-    scalar_functions: Array(ScalarFunction),
-    aggregate_functions: Array(AggFunction),
+    scalar_functions: Array(ScalarFunc),
 };
 
-type ValidationIssue = enum {
-    'Profile(String),
-    'Structure(String),
-    'Identifier(String),
-    'Transform(String),
+type OperatorUse = struct {
+    uses_filter: Bool,
+    uses_join: Bool,
+    join_kinds: Array(JoinKind),
+    uses_aggregation: Bool,
+    aggregate_functions: Array(AggregateFunc),
+    uses_distinct: Bool,
+    uses_group_by: Bool,
+    uses_order_by: Bool,
+    uses_limit: Bool,
+    scalar_functions: Array(ScalarFunc),
 };
 ```
 
-## 公共函数
+### 标准算子 vocabulary
 
-| 名称 | 类型 | 说明 |
+封闭、可枚举，覆盖：数据源（`TableSource`）、列与绑定值表达式
+（`ValueExpr`）、标量调用（`ScalarFunc`）、聚合（`AggregateFunc`）、投影
+（`ProjectItem`）、过滤（`BoolExpr`）、等值连接（`Join`/`EquiCondition`）、
+分组（`group_by`）、排序（`OrderItem`，表达式覆盖 `SelectExpr`，可排序聚合结果）
+和 limit。
+
+同名算子语义不随 profile 或调用方变化。`PlanProfile.allow_distinct` 只约束
+聚合调用的 `distinct` 标志；为 `'False` 时验证必须拒绝 distinct aggregate
+（无论出现在投影还是排序表达式中）。本版本不引入顶层 `SELECT DISTINCT` 算子。
+
+### 细化数组语义
+
+`join_kinds`、`aggregate_functions`、`scalar_functions` 是白名单细化数组：
+为空时表示该类能力均不允许。例如 `scalar_functions: []` 表示不接受任何标量调用。
+
+### 标量 arity 契约
+
+- `Substr`：严格接受 2 或 3 个参数，表达 `substr(value, start)` 与
+  `substr(value, start, length)`；
+- `Length` / `Upper` / `Lower` / `Abs`：严格接受 1 个参数。
+
+### 标识符契约
+
+表名、别名、列名必须匹配 `^[A-Za-z_][A-Za-z0-9_]*$`。违反者以
+`structure: invalid SQL identifier` 失败。
+
+### limit 契约
+
+`limit: Option(Int)` 必须是正整数。`validate` 与 `transform_sqlite` 拒绝
+`limit <= 0`（`structure: limit must be a positive integer`），避免 SQLite
+`LIMIT -1` 退化为无限制；`'None` 表示不限制。
+
+### filter 与 join 契约
+
+- 单个筛选直接使用具体 `BoolExpr`；`'And(...)` / `'Or(...)` 至少两个元素
+  （`structure: AND/OR requires at least two operands`）。
+- `joins` 数组顺序就是规范的关系选择与渲染顺序；`on` 为有序等值条件，按
+  `AND` 连接。
+- `order_by` 表达式边界为 `SelectExpr`；QueryBuilder 不强制“只能排序已选投影”，
+  需要该约束的 eDSL 在构造 Plan 时自行把关。
+
+## 3. 公共能力
+
+```telora
+full_profile: Fn() -> PlanProfile
+operators: Fn(Plan) -> OperatorUse
+profile_accepts: Fn(PlanProfile, OperatorUse) -> Bool
+plan_within_profile: Fn(PlanProfile, Plan) -> Bool
+validate: Fn(PlanProfile, Plan) -> Plan
+transform_sqlite: Fn(Plan) -> Query
+build_query: Fn(PlanProfile, Plan) -> Query
+```
+
+- `operators(plan)` 是纯摘要：Plan 实际使用的算子与细化能力。聚合、distinct
+  与 scalar 能力同时覆盖投影与排序表达式（`order_by` 可排序聚合结果）。
+- `profile_accepts` / `plan_within_profile` 是纯 Bool 谓词，判断
+  `operators(plan) <= profile`。
+- `validate(profile, plan)` 是纯验证：发现 profile 越界、非法结构、无效标识符
+  或未绑定值时 `fail!`；成功时返回原 Plan。不发布部分结果。
+- `transform_sqlite(plan)` 是纯且确定的 SQLite 具体化：先做结构校验，再按
+  规范顺序生成 SQL 与有序 bindings。非法或无法具体化的 Plan 以 `fail!` 失败。
+- `build_query(profile, plan)` 等价于 `transform_sqlite(validate(profile, plan))`。
+
+## 4. 确定性保证
+
+同一个合法 Plan：
+
+- 逐字节产生相同 `Query.sql`；
+- 产生相同顺序的 `Query.bindings`；
+- 保留投影、join、grouping、ordering 的规范顺序：
+  `SELECT / FROM / JOIN / WHERE / GROUP BY / ORDER BY / LIMIT`；
+- 每个 `?` 占位符对应一个绑定值，顺序与 SQL 文本一致；
+- 所有动态值都进入 bindings，SQL 文本不承担字符串 escape。
+
+## 5. 失败契约
+
+失败通过 `fail!` 产生，消息前缀区分类别：
+
+| 前缀 | 类别 | 触发函数 |
 | --- | --- | --- |
-| `ident` | `Fn(String) -> Ident` | 校验并包装标识符；非法输入 `fail!` |
-| `is_sql_identifier` | `Fn(String) -> Bool` | 整串匹配标识符规则 |
-| `source` | `Fn(String, String) -> Source` | 表名 + 别名 |
-| `col_ref` | `Fn(String, String) -> ColumnRef` | 别名 + 列名 |
-| `col_expr` | `Fn(String, String) -> Expr` | 列表达式 |
-| `lit` | `Fn(Val) -> Expr` | 绑定字面量表达式 |
-| `scalar_call` | `Fn(ScalarFunction, Array(Expr)) -> Expr` | 标量调用 |
-| `agg_call` | `Fn(AggFunction, Option(Expr), Bool) -> Expr` | 聚合调用 |
-| `standard_profile` | `PlanProfile` | 完整 SQLite 能力集 |
-| `select_profile` | `PlanProfile` | 仅 SELECT/FROM/WHERE |
-| `read_profile` | `PlanProfile` | 读查询：无 join/group/聚合/distinct |
-| `with_join_kinds` | `Fn(PlanProfile, Array(JoinKind)) -> PlanProfile` | 派生 |
-| `with_scalar_functions` | `Fn(PlanProfile, Array(ScalarFunction)) -> PlanProfile` | 派生 |
-| `with_aggregate_functions` | `Fn(PlanProfile, Array(AggFunction)) -> PlanProfile` | 派生 |
-| `join_kind_allowed` | `Fn(Array(JoinKind), JoinKind) -> Bool` | 成员判断 |
-| `scalar_function_allowed` | `Fn(Array(ScalarFunction), ScalarFunction) -> Bool` | 成员判断 |
-| `aggregate_function_allowed` | `Fn(Array(AggFunction), AggFunction) -> Bool` | 成员判断 |
-| `validate` | `Fn(Plan, PlanProfile) -> Result(Plan, ValidationIssue)` | 纯验证 |
-| `transform_sqlite` | `Fn(Plan, PlanProfile) -> Query` | 验证并具体化 |
-| `max_expr_depth` | `Int`（= 32） | 表达式深度上限 |
+| `profile: ...` | profile 越界 | `validate`、`build_query` |
+| `structure: ...` | Plan 非法结构 / 无效标识符 / 未知别名 / arity 等 | `validate`、`transform_sqlite` |
+| `transform: ...` | Query 转换无法具体化（本版本防御性路径） | `transform_sqlite` |
 
-## 语义保证
+非法、profile 不支持或 SQLite 无法具体化的 Plan 不会产生部分 Query。
 
-1. **封闭 vocabulary**：算子类型全部是封闭的具名 enum/struct；同名算子语义
-   不随 profile 或调用方变化。
-2. **Profile 是能力声明**：`PlanProfile` 不改变任何算子语义；只决定
-   `validate` 是否接受 Plan。`allow_distinct` 只约束 `AggCall.distinct`：
-   为 `'False` 时，任何 `distinct = 'True` 的聚合调用都被视为 profile
-   violation（`'Profile`）。本 package 不提供顶层 `SELECT DISTINCT` 算子。
-3. **纯验证**：`validate` 无副作用、不 `fail!`、不发布部分 Query；按
-   Identifier、Structure、Profile 顺序返回第一个失败。
-4. **确定性具体化**：同一个合法 Plan 逐字节产生相同 `sql` 与相同顺序的
-   `bindings`；所有运行时值（字面量与 limit）进入 bindings，SQL 中只有
-   `?` 占位符。
-5. **失败原子性**：`transform_sqlite` 遇到任何违规以 `fail!` 失败并带分类
-   消息；不产生部分 Query。
-6. **类型边界**：公共 API 不使用 `Any`、`Dyn`、native 声明；SQL 标识符
-   （`Ident`）与用户值（`Val`）在类型与 lowering 路径上完全分开。
-7. **revision 原样保留**：`Plan.revision` 是 `String`，由调用方持有（例如
-   Ent-1 的 `"logistics-ontology-v1"`）；`validate` 与 `transform_sqlite`
-   都不修改它，也不参与验证或具体化。不得用额外字段或外部备注绕过 Plan
-   本身的 revision 契约。
+## 6. 验证命令
 
-## 结构约束（validate 强制）
+```text
+./bin/telora run main -C query-builder
+./bin/telora run verify -C query-builder
+./bin/telora run invalid -C query-builder --best-effort
+./bin/telora check @test/query-builder.telora -C query-builder
+./bin/telora query exports @bin/main.telora -C query-builder
+```
 
-- 至少一个 projection。
-- `limit >= 0`。
-- 表达式深度 `<= max_expr_depth`（32）。
-- 聚合：`COUNT(*)` 必须 `distinct = 'False`；其他聚合必须有参数。
-- 标量元数：一元 `Abs/Floor/Ceil/Lower/Upper/Length/Trim/Not`；`Round` 1-2
-  参；`Substr` 2-3 参（`substr(value, start)` 与 `substr(value, start,
-  length)`）；`Coalesce >= 1` 参；二元 `Eq/Ne/Lt/Le/Gt/Ge/And/Or`。
-- join 别名互不相同，且不等于基础源别名。
-- 每个列引用必须指向基础源别名或某个 join 右源别名。
-- 标识符匹配 `[A-Za-z_][A-Za-z0-9_]*`。
+## 7. 版本说明
 
-## SQLite 输出形状
-
-`SELECT <projections> FROM <source> [<JOIN> ...] [WHERE <filter>] [GROUP BY <group_by>] [ORDER BY <ordering>] [LIMIT ?]`
-
-- 投影：`<expr> AS <alias>`，按声明顺序，逗号连接。
-- join：`INNER JOIN <right> ON <l1> = <r1> AND ...` 或
-  `LEFT JOIN ...`，按声明顺序。
-- 标量：函数式 `name(args...)`；中缀 `(left op right)`；前缀 `(NOT expr)`。
-- 聚合：`count(*)`、`count(DISTINCT expr)`、`sum(expr)` 等。
-- bindings 顺序 = SQL 文本中 `?` 的出现顺序。
+- 当前实现：SQLite 后端；`Val` 支持 String/Int/Float/Bool，不含 Bytes。
+- 不做多后端插件协议抽象；不接收预渲染的 SELECT/JOIN/GROUP BY 片段作为表达式。

@@ -1,114 +1,112 @@
-# 建模说明与验证结果（NOTES）
+# NOTES（A3 私有模型）
 
 ## 模型选择
 
-### 实体与物理 mapping
+- 用 ontology eDSL 公共交付把 `ent-1/DOMAIN.md` 表达为 nominal entity structs +
+  typed properties + 显式 ontology root。Plan/PlanProfile/Query 全部来自
+  QueryBuilder 公共交付，未重写 eDSL/Plan/QueryBuilder。
+- 实体（物理表/别名）：categories(cat)、regions(reg)、customers(c)、carriers(cr)、
+  service_levels(sl)、products(p)、warehouses(w)、orders(o)、packages(pk)、
+  package_items(pi)。基础数据源为 `orders`。
+- 指标（authorized）：
+  - `orders_created`：Order grain，`Count(orders.id)`；
+  - `delivered_packages`：Package grain，`Count(packages.id)`，经 `Package->Order`
+    安全关系支持 Order 维度；
+  - `units_shipped`：PackageItem grain，`Count(package_items.id)`，经
+    `PackageItem->Package` 与 `PackageItem->Product` 安全关系支持 Package/Product
+    维度链。
+- 维度：
+  - `order_month`：Orders.created_at 的 computed `Substr(created_at,1,7)`，Text，
+    可筛选（Eq/Ge/Le），获准；
+  - `customer_tier`：customers.tier，Text，可筛选，获准；
+  - `origin_region`：regions.name，Text，可筛选，获准；
+  - `carrier_name`：carriers.name，Text，**不可筛选**，获准；
+  - `service_name`：service_levels.name，Text，**不可筛选**，获准；
+  - `product_category`：categories.name，Text，可筛选，获准，但从 Order grain 仅
+    经 fan-out（未建模 FanOut 边，见风险 R1）；
+  - `delivery_exception`：packages.delivery_exception，Text，不可筛选，**未获准**。
+- 关系（Safe，`'Inner`）：Orders→Customers、Orders→Warehouses、Warehouses→Regions、
+  Orders→Carriers、Orders→ServiceLevels、Packages→Orders、PackageItems→Packages、
+  PackageItems→Products、Products→Categories。
+- PlanProfile：filter/join(Inner)/aggregation(Count)/group_by/order_by/limit，
+  distinct 关闭，scalar `Substr`。
+- revision：`logistics-ontology-v1`。
 
-10 个 nominal entity struct 全部声明在 `ent-1/src/model.telora`，用 typed
-property 就近表达结构化物理 mapping（源表、key、FK 列），不产生预渲染 SQL：
+## 验证结果（`./bin/telora ... -C ent-1`，全部实际运行）
 
-| 实体 | 源表 | 别名 | 安全关系（child->parent FK） |
-| --- | --- | --- | --- |
-| Customer | customers | c | — |
-| Region | regions | r | — |
-| Warehouse | warehouses | w | Warehouse.region_id -> Region |
-| Carrier | carriers | ca | — |
-| ServiceLevel | service_levels | sl | — |
-| Order | orders | o | Order.customer_id -> Customer；Order.warehouse_id -> Warehouse；Order.carrier_id -> Carrier；Order.service_level_id -> ServiceLevel |
-| Package | packages | pkg | Package.order_id -> Order |
-| PackageItem | package_items | pi | PackageItem.package_id -> Package；PackageItem.product_id -> Product |
-| Product | products | pr | Product.category_id -> Category |
-| Category | categories | cat | — |
+- `run main`：合法场景端到端成功；Plan revision 正确，SQL 含
+  `COUNT("o"."id")`、`substr("o"."created_at", ?, ?)`、5 个 INNER JOIN、
+  4 个筛选、5 维 GROUP BY、`ORDER BY count(...) DESC, <dims> ASC`、`LIMIT ?`；
+  bindings 顺序稳定为 `[1,7,1,7,2026-04,1,7,2026-06,Gold,East China,1,7,1,7,10]`。
+- `run verify`：`verify-ok: all checks passed`。覆盖：revision/source/投影形状与
+  alias、joins 覆盖与 join kind、group_by 数量、filter 形状（And of 4）、未投影
+  筛选路径（CustomerTier 筛选但未分组）、排序（聚合降序+维度升序）、Top N、
+  非空 bindings 且含筛选值与 limit、profile 约束、Query 确定性（SQL 与 bindings
+  两次 transform 逐字节相同）。
+- `run invalid --best-effort`：非法场景（OrdersCreated 按 `product_category` +
+  `delivery_exception` 分组）产生 eDSL 诊断
+  （`dimension not safely reachable` 与 `unauthorized dimension`），无 Plan/Query
+  发布，非零退出。
+- `check @test/logistics.telora`：`status: ok`。payload 契约（revision、3 指标、
+  7 维度齐全）、合法链路、profile、确定性、bindings 非空。
+- `query exports @bin/main.telora`：导出 `output: String`，可加载。
+- 边界探测（probe，已删除）：CarrierName/ServiceName 筛选被拒
+  （`missing filter capability`）；ProductCategory 从 Order grain 筛选被拒
+  （`filter dimension not safely reachable`）；`delivered_packages` 在 Package
+  grain 正确 join `orders`；`units_shipped` 在 PackageItem grain 正确 join
+  `products`+`categories`。
 
-DOMAIN 列出的 fan-out 方向（Order->Package、Package->PackageItem）由 eDSL 从
-safe FK 边自动派生反向边，只进入可达性分类，不生成 join。
+## 风险与限制
 
-### 指标与维度
+- R1：**FanOut 边未建模**。DOMAIN 要求 `Order -> Package`、`Package -> PackageItem`
+  为 fan-out；因 eDSL 关系声明要求目标先于源（`TypeOf` 前向绑定非法），这些 FanOut
+  边与其 Safe 互逆边（`Package -> Order`、`PackageItem -> Package`）构成声明环，
+  无法共存。建模保留 Safe 方向，导致 `ProductCategory` 从 Order grain 被判定为
+  不可达而非 fan-out-only。非法场景仍按 DOMAIN 失败（无部分 Plan/Query，诊断可接受）；
+  但“fan-out-only 可分类”的 eDSL 能力在本模型未实际触发。见 UPSTREAM-FEEDBACK。
+- R2：`computed` 的 `'Member(i)` 依赖 canonical member index（按成员名排序）。
+  `Orders` 当前排序下 `created_at = Member(1)`。任何对 Orders 增加/重命名字段都会
+  漂移，需重新探测。
+- R3：profile 经 `ProfileConfig`（枚举名 String）往返（eDSL NOTES L1）。建模侧不
+  依赖名称语义；若上游修复为直接携带 `qb.PlanProfile`，本模型无需改动。
+- R4：`DeliveredPackages`“要求 Order”与 `UnitsShipped`“要求 Package 和 Order”在
+  eDSL 中没有指标级必需关系表达；本模型通过 Safe 关系保证这些维度链可达，但不强制
+  每个请求都携带这些 join（未请求 Order 维度时不会 join）。DOMAIN 的可见验收场景
+  不受影响。
+- R5：模型只允许 `'Inner` join。many-to-one 安全方向在 FK 完整时不会扩张 grain；
+  若物理数据存在悬空引用，`OrdersCreated` 计数会随 Inner join 收缩。DOMAIN 未指定
+  join kind 语义，当前选择与 profile 一致（`join_kinds: ['Inner]`）。
 
-- `OrdersCreated`：字段级 `@ont.measure` 于 `Order.id`（`'Count`），渲染
-  `count(o.id)`，精确对应物理事实 `COUNT(orders.id)`。
-- `DeliveredPackages`：`Package` 类型级 `@ont.entity_measure`（COUNT(*)）。
-- `UnitsShipped`：`PackageItem` 类型级 `@ont.entity_measure`（COUNT(*)）。
-- `OrderMonth`：`Order.created_at` 上
-  `@ont.computed_dimension_typed(..., 'Substr, [1, 7], 'StringKind)`（可筛选，
-  筛选复用规范表达式）。
-- `CustomerTier` / `OriginRegion` / `ProductCategory`：`@ont.dimension_typed(..., 'StringKind)`
-  （可筛选）。
-- `CarrierName` / `ServiceName`：`@ont.dimension`（只分组，不可筛选，符合
-  DOMAIN）。
-- `DeliveryException`：声明 TypeId（封闭 vocabulary 成员）但未接线，无
-  capability。
+## 公共查询面（`ent-1-query-surface.a3`）
 
-### 筛选输入约定（领域输入 -> String binding）
+- `src/query.telora`：业务词汇（Measure/Dimension/FilterOp/OrderDirection/
+  OrderTarget/Filter/Order/Request）与 `lower(Request) -> Query`；复用私有
+  `model.telora` 的 prepared payload 与 lowering，不复制领域知识。
+- 公共面验证（全部实际运行通过）：
+  - `run query-surface`：通用 Request（DeliveredPackages + OriginRegion +
+    ServiceName，Ge 筛选，Top 7）两次 lower 逐字节一致；codec encode + JSON
+    stringify 成功；输出不含物理泄漏（仅业务词汇）。
+  - `check @test/query-surface.telora`：`status: ok`（词汇齐全、确定性、可编码）。
+  - `query exports @src/query.telora`：只导出业务词汇与 `lower`，无表/列/alias/
+    join/SQL。
+- 公共文档（TUTORIAL/CONTRACT）不含表名、列名、alias、join mapping 或 SQL
+  片段；教程示例使用通用业务组合，不针对隐藏意图预写答案。
+- 公共 Request 未使用 `Any`/`Dyn`；下游无需提交 TypeId/物理表达式/QueryBuilder
+  节点。
 
-- `OrderMonth`：`'String("2026-04")` ~ `'String("2026-06")`（范围，Ge/Le）。
-- `CustomerTier`：`'String("Gold")`（等值）。
-- `OriginRegion`：`'String("华东")`（等值）。
-- 领域输入统一为 `'String`，由 eDSL 转换为 QB `Val` 并绑定化。
+### 公共查询面 Host 反馈修订（`ent-1-query-surface-feedback`）
 
-### PlanProfile
+- 按 Host 反馈补齐公共筛选值规范：`OrderMonth` 零填充 `YYYY-MM`（如 `"2026-04"`，
+  仅该格式使 String 字典序与月份一致）；月份 `Ge`+`Le` 区间示例并说明边界包含；
+  `CustomerTier` 公开 `"Gold"`/`"Silver"`/`"Bronze"`（示例）；`OriginRegion`
+  公开 `"East China"`（华东）等（示例）；示例值与规范 vocabulary 的区别已写明。
+- `PUBLIC-QUERY-CONTRACT.md` 列出 `qb.Val` 全部公共变体及适用范围，明确当前
+  可筛选维度均为文本、必须用 `'String(...)`，类型不匹配会失败。
+- 补充失败示例：`DeliveryException` 保留在词汇中是为了稳定诊断未授权意图，
+  不可分组/筛选；`ProductCategory` 从订单 grain 无法安全到达；均给出通用失败
+  Request 形状（不泄漏私有细节、不照抄隐藏题完整答案）。
+- 回归验证：`run query-surface` 与 `check @test/query-surface.telora` 现在断言
+  文本 `Ge/Le`、非空 bindings、筛选值与 limit 均进入 bindings；全部通过。
+- 文档仍不含表名/列名/alias/join mapping/SQL 片段。
 
-`logistics_profile`：Inner join、`Count` 聚合、`Substr/Eq/Ge/Le/And` 标量、
-group by、filter、ordering、limit；distinct 与其余标量/聚合关闭。合法 Plan 通过
-`qb.validate(plan, logistics_profile)`。
 
-### authorize 策略
-
-DOMAIN 没有 tenant/role 要求；`authorize` 接受全部受信 subject。
-
-### 别名与顺序（字节级确定性）
-
-固定源别名 o/c/w/r/ca/sl/pkg/pi/pr/cat；合法请求固定为：OrdersCreated 在前、
-五个维度按 OrderMonth -> CustomerTier -> OriginRegion -> CarrierName ->
-ServiceName 顺序、4 个筛选按 OrderMonth Ge/Le -> CustomerTier Eq ->
-OriginRegion Eq 顺序、6 个排序按 count DESC -> 五维度 ASC 顺序、limit 10，
-因此 join/filter/ordering 顺序固定，输出逐字节确定。
-
-## 验证结果
-
-| 命令 | 结果 |
-| --- | --- |
-| `./bin/telora run main -C ent-1` | 成功；输出 `plan=logistics-ontology-v1` + SQL + `bindings=15` |
-| `./bin/telora run verify -C ent-1` | 成功；`verify ok: projections=6, joins=5, group_by=5, ordering=6, bindings=15, unprojected_joins=2` |
-| `./bin/telora run invalid -C ent-1 --best-effort` | 非零退出，无 output；诊断：`dimension target only reachable via fan-out relation`（ProductCategory）与 `unknown dimension capability`（DeliveryException） |
-| `./bin/telora check @test/logistics.telora -C ent-1` | `status: ok` |
-| `./bin/telora query exports @bin/main.telora -C ent-1` | 成功 |
-
-合法 SQL（`run main`，要点）：
-
-```sql
-SELECT count(o.id) AS orders_created, substr(o.created_at, ?, ?) AS order_month,
-c.tier AS customer_tier, r.name AS origin_region, ca.name AS carrier_name,
-sl.name AS service_name
-FROM orders AS o
-INNER JOIN customers AS c ON o.customer_id = c.id
-INNER JOIN warehouses AS w ON o.warehouse_id = w.id
-INNER JOIN regions AS r ON w.region_id = r.id
-INNER JOIN carriers AS ca ON o.carrier_id = ca.id
-INNER JOIN service_levels AS sl ON o.service_level_id = sl.id
-WHERE ((((substr(o.created_at, ?, ?) >= ?) AND (substr(o.created_at, ?, ?) <= ?))
-  AND (c.tier = ?)) AND (r.name = ?))
-GROUP BY substr(o.created_at, ?, ?), c.tier, r.name, ca.name, sl.name
-ORDER BY count(o.id) DESC, substr(o.created_at, ?, ?) ASC, c.tier ASC,
-r.name ASC, ca.name ASC, sl.name ASC
-LIMIT ?
-```
-
-bindings = 15：substr 字面量 `1,7` ×5 处（SELECT/WHERE×2/GROUP BY/ORDER BY）
-= 10，筛选值 `2026-04, 2026-06, Gold, 华东` = 4，limit `10` = 1。顺序 = SQL
-中 `?` 出现顺序。
-
-## 风险与待确认
-
-1. **bindings=15 依赖渲染结构。** verify/tests 按 GOAL 只断言"非空 bindings"与
-   确定性，不锁定精确数量；若上游改变 substr 字面量绑定化策略，NOTES 中的 15
-   需同步复核。
-2. **DeliveredPackages / UnitsShipped 的精确物理公式未在 DOMAIN 给出。** 当前按
-   各自 grain 的 COUNT(*) 建模（可经安全路径 join 到 Order）。若未来要求特定
-   WHERE，需调整。
-3. **authorize 策略是占位。** 接受全部受信 subject；出现租户/角色要求时需修订。
-4. **`DeliveryException` 以"未接线 TypeId"表达"无 capability"。** 若上游把
-   "已声明 TypeId"本身视为 capability，该表达需要改为完全不声明（但那样非法
-   请求将无法引用该 vocabulary 成员）。
-5. **ordering 只允许"已请求"目标。** 若未来需要按未投影/未请求能力排序，当前
-   eDSL 不支持（预期限制，已记入 EDSL-FEEDBACK）。

@@ -1,14 +1,16 @@
-import "ent-1/query.telora" as query;
+# intent-1/src/bin/main.telora
+# A4：合法意图 -> 公共 lower(Request) -> 完整 Query（SQL + 有序 bindings）。
+# 输出保留完整 Query 的 JSON 序列化（同时含 sql 与 bindings），不只输出 SQL。
+
+import "@src/request.telora" { legal_request };
+import "ent-1/query.telora" as q;
 import "std/codec" as codec;
+import "std/value" { Value };
 import "std/json" as json;
 import "std/result" as result;
-import "std/value" { Value };
-import "@src/request.telora" as request;
 
-def lowered = query.lower(request.legal_request);
-
-# 合法意图得到完整 Query：输出必须同时保留 SQL 与有序 bindings。
 export def output: String = do {
+    let lowered = q.lower(legal_request);
     let encoded = codec.encode(Value, lowered) |> result.unwrap;
     json.stringify(encoded)
 };

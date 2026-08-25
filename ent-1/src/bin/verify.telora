@@ -1,116 +1,227 @@
-# ent-1/src/bin/verify.telora
+# verify.telora：私有模型验证入口
 # 验证 Plan 覆盖、领域筛选 capability、未投影筛选路径、排序、Top N、
-# 非空 bindings、profile 约束和 Query 确定性。
-#
-# 合法请求：OrdersCreated + 5 维度 + 4 筛选 + 6 排序 + limit 10。
-# 未投影筛选请求：OrdersCreated + CarrierName 分组，仅按 CustomerTier 筛选
-# （不投影 CustomerTier）——验证筛选维度实体路径仍并入 join。
+# 非空 bindings、profile 约束与 Query 确定性。
+# 只导出 output（默认 Entry MainType），检查事实均以局部 def 计算。
 
-import "@src/model.telora" as model;
-import "ontology/ontology.telora" as ont;
+import "ontology/lib.telora" as edsl;
 import "query-builder/lib.telora" as qb;
 import "std/array" as array;
+import "std/eq" as eq;
+import "@src/model.telora" { logistics_profile, lower, lower_query };
 
-def subject: ont.Subject = {tenant: "logistics", role: "analyst"};
+# ---------------------------------------------------------------------------
+# 合法场景 Request（与 main 一致）
+# ---------------------------------------------------------------------------
 
-def legal_request: ont.QueryRequest = {
+def legal_request: edsl.QueryRequest = {
     measures: [
-        {id: model.OrdersCreated, subject: subject, input: 'None},
+        {id: "orders_created", subject: "analyst", input: {weight: 1.0}},
     ],
     dimensions: [
-        {id: model.OrderMonth, subject: subject, input: 'None},
-        {id: model.CustomerTier, subject: subject, input: 'None},
-        {id: model.OriginRegion, subject: subject, input: 'None},
-        {id: model.CarrierName, subject: subject, input: 'None},
-        {id: model.ServiceName, subject: subject, input: 'None},
+        {id: "order_month", subject: "analyst", input: {hint: "group"}},
+        {id: "customer_tier", subject: "analyst", input: {hint: "group"}},
+        {id: "origin_region", subject: "analyst", input: {hint: "group"}},
+        {id: "carrier_name", subject: "analyst", input: {hint: "group"}},
+        {id: "service_name", subject: "analyst", input: {hint: "group"}},
     ],
     filters: [
-        {id: model.OrderMonth, subject: subject, op: 'Ge, input: 'String("2026-04")},
-        {id: model.OrderMonth, subject: subject, op: 'Le, input: 'String("2026-06")},
-        {id: model.CustomerTier, subject: subject, op: 'Eq, input: 'String("Gold")},
-        {id: model.OriginRegion, subject: subject, op: 'Eq, input: 'String("华东")},
+        {id: "order_month", subject: "analyst", op: 'Ge, input: 'String("2026-04")},
+        {id: "order_month", subject: "analyst", op: 'Le, input: 'String("2026-06")},
+        {id: "customer_tier", subject: "analyst", op: 'Eq, input: 'String("Gold")},
+        {id: "origin_region", subject: "analyst", op: 'Eq, input: 'String("East China")},
     ],
     ordering: [
-        {target: 'Measure(model.OrdersCreated), direction: 'Desc},
-        {target: 'Dimension(model.OrderMonth), direction: 'Asc},
-        {target: 'Dimension(model.CustomerTier), direction: 'Asc},
-        {target: 'Dimension(model.OriginRegion), direction: 'Asc},
-        {target: 'Dimension(model.CarrierName), direction: 'Asc},
-        {target: 'Dimension(model.ServiceName), direction: 'Asc},
+        {target: 'Measure("orders_created"), direction: 'Desc},
+        {target: 'Dimension("order_month"), direction: 'Asc},
+        {target: 'Dimension("customer_tier"), direction: 'Asc},
+        {target: 'Dimension("origin_region"), direction: 'Asc},
+        {target: 'Dimension("carrier_name"), direction: 'Asc},
+        {target: 'Dimension("service_name"), direction: 'Asc},
     ],
     limit: 'Some(10),
 };
 
-# 未投影筛选路径：CustomerTier 只作筛选，不出现在 projections/group_by
-def unprojected_filter_request: ont.QueryRequest = {
+def plan: qb.Plan = lower(legal_request);
+def query: qb.Query = lower_query(legal_request);
+
+# 未投影筛选路径 Request：按 OrderMonth 分组，但额外用 CustomerTier 筛选
+# （CustomerTier 不在分组/投影中，验证筛选仍走 grain-safe 路径）。
+def unprojected_filter_request: edsl.QueryRequest = {
     measures: [
-        {id: model.OrdersCreated, subject: subject, input: 'None},
+        {id: "orders_created", subject: "analyst", input: {weight: 1.0}},
     ],
     dimensions: [
-        {id: model.CarrierName, subject: subject, input: 'None},
+        {id: "order_month", subject: "analyst", input: {hint: "group"}},
     ],
     filters: [
-        {id: model.CustomerTier, subject: subject, op: 'Eq, input: 'String("Gold")},
+        {id: "customer_tier", subject: "analyst", op: 'Eq, input: 'String("Gold")},
     ],
-    ordering: [],
-    limit: 'None,
+    ordering: [
+        {target: 'Measure("orders_created"), direction: 'Desc},
+        {target: 'Dimension("order_month"), direction: 'Asc},
+    ],
+    limit: 'Some(5),
 };
 
-def plan: qb.Plan = model.prepared.lower(legal_request);
-def query_once: qb.Query = qb.transform_sqlite(plan, model.prepared.profile);
-def unprojected_plan: qb.Plan = model.prepared.lower(unprojected_filter_request);
+def plan_unproj: qb.Plan = lower(unprojected_filter_request);
 
-# --- Plan 覆盖 ---
-def projection_count_ok: Bool = array.length(plan.projections) == 6;
-def join_count_ok: Bool = array.length(plan.joins) == 5;
-def group_count_ok: Bool = array.length(plan.group_by) == 5;
-def source_ok: Bool = plan.source.name.text == "orders" && plan.source.alias.text == "o";
-def revision_ok: Bool = plan.revision == "logistics-ontology-v1";
+# ---------------------------------------------------------------------------
+# 检查 1：Plan 覆盖（revision、source、projection、joins、grouping）
+# ---------------------------------------------------------------------------
 
-# --- 领域筛选 capability ---
-def filter_present_ok: Bool = match plan.filter { 'Some(_) => 'True, 'None => 'False };
+def check_revision: Bool = plan.revision == "logistics-ontology-v1";
 
-# --- 未投影筛选路径 ---
-def unprojected_filter_present_ok: Bool = match unprojected_plan.filter {
-    'Some(_) => 'True,
-    'None => 'False,
-};
-def unprojected_group_ok: Bool = array.length(unprojected_plan.group_by) == 1;
-def unprojected_joins_ok: Bool = array.length(unprojected_plan.joins) == 2;
+def check_source: Bool = plan.source.name == "orders" && plan.source.alias == "o";
 
-# --- 排序：指标降序 + 维度升序稳定 tie-break ---
-def ordering_count_ok: Bool = array.length(plan.ordering) == 6;
-def ordering_first_desc_ok: Bool = match array.get(plan.ordering, 0) {
-    'Some(item) => match item.direction { 'Desc => 'True, 'Asc => 'False },
-    'None => 'False,
+def check_projection_shape: Bool = array.length(plan.projection) == 6;
+
+def projection_aliases: Array(String) = array.map(plan.projection, fn(item) { item.alias });
+
+def has_alias: Fn(Array(String), String) -> Bool = fn(aliases, target) {
+    array.any(aliases, fn(a) { a == target })
 };
 
-# --- Top N ---
-def limit_ok: Bool = match plan.limit {
-    'Some(n) => n == 10,
-    'None => 'False,
+def check_projection_aliases: Bool = do {
+    let aliases = projection_aliases;
+    has_alias(aliases, "m0") &&
+    has_alias(aliases, "d0") &&
+    has_alias(aliases, "d1") &&
+    has_alias(aliases, "d2") &&
+    has_alias(aliases, "d3") &&
+    has_alias(aliases, "d4")
 };
 
-# --- 非空 bindings ---
-def bindings_nonempty_ok: Bool = array.length(query_once.bindings) > 0;
+def join_tables: Array(String) = array.map(plan.joins, fn(j) { j.table.name });
 
-# --- profile 约束 ---
-def profile_ok: Bool = match qb.validate(plan, model.prepared.profile) {
-    'Ok(_) => 'True,
-    'Err(_) => 'False,
+def check_joins_cover: Bool = do {
+    let tables = join_tables;
+    array.any(tables, fn(t) { t == "customers" }) &&
+    array.any(tables, fn(t) { t == "warehouses" }) &&
+    array.any(tables, fn(t) { t == "regions" }) &&
+    array.any(tables, fn(t) { t == "carriers" }) &&
+    array.any(tables, fn(t) { t == "service_levels" }) &&
+    array.length(tables) == 5
 };
 
-# --- Query 确定性 ---
-def deterministic_ok: Bool = query_once == qb.transform_sqlite(plan, model.prepared.profile);
+def check_join_kinds: Bool = array.all(array.map(plan.joins, fn(j) { j.kind }), fn(k) {
+    match k { 'Inner => 'True, 'Left => 'False }
+});
 
-export def output: String = do {
-    if projection_count_ok && join_count_ok && group_count_ok && source_ok
-        && revision_ok && filter_present_ok && unprojected_filter_present_ok
-        && unprojected_group_ok && unprojected_joins_ok && ordering_count_ok
-        && ordering_first_desc_ok && limit_ok && bindings_nonempty_ok
-        && profile_ok && deterministic_ok {
-        `verify ok: projections=\{array.length(plan.projections)}, joins=\{array.length(plan.joins)}, group_by=\{array.length(plan.group_by)}, ordering=\{array.length(plan.ordering)}, bindings=\{array.length(query_once.bindings)}, unprojected_joins=\{array.length(unprojected_plan.joins)}`
-    } else {
-        fail!("verify failed", plan, query_once)
+def check_group_by_count: Bool = array.length(plan.group_by) == 5;
+
+# ---------------------------------------------------------------------------
+# 检查 2：领域筛选 capability（OrderMonth Ge/Le、CustomerTier Eq、OriginRegion Eq）
+# ---------------------------------------------------------------------------
+
+def check_filter_shape: Bool = match plan.filter {
+    'Some('And(items)) => array.length(items) == 4,
+    _ => 'False,
+};
+
+# ---------------------------------------------------------------------------
+# 检查 3：未投影筛选路径（CustomerTier 筛选但未分组/投影）
+# ---------------------------------------------------------------------------
+
+def check_unprojected_filter_path: Bool = do {
+    let has_filter = match plan_unproj.filter {
+        'Some(_) => 'True,
+        'None => 'False,
+    };
+    let unproj_aliases = array.map(plan_unproj.projection, fn(item) { item.alias });
+    let tier_not_projected = !has_alias(unproj_aliases, "d1");
+    let joins_have_customers = array.any(array.map(plan_unproj.joins, fn(j) { j.table.name }), fn(t) { t == "customers" });
+    has_filter && tier_not_projected && joins_have_customers
+};
+
+# ---------------------------------------------------------------------------
+# 检查 4：排序（聚合降序 + 维度升序）
+# ---------------------------------------------------------------------------
+
+def check_ordering: Bool = do {
+    let first_agg_desc = match plan.order_by[0].expr {
+        'Agg(call) => call.func == 'Count && plan.order_by[0].dir == 'Desc,
+        _ => 'False,
+    };
+    let rest_asc = array.all(
+        array.enumerate(plan.order_by),
+        fn(p) { p.0 == 0 || p.1.dir == 'Asc },
+    );
+    first_agg_desc && rest_asc && array.length(plan.order_by) == 6
+};
+
+# ---------------------------------------------------------------------------
+# 检查 5：Top N（limit 入 bindings）
+# ---------------------------------------------------------------------------
+
+def check_limit: Bool = plan.limit == 'Some(10);
+
+# ---------------------------------------------------------------------------
+# 检查 6：非空 bindings 且包含筛选值与 limit
+# ---------------------------------------------------------------------------
+
+def val_text: Fn(qb.Val) -> String = fn(v) {
+    match v {
+        'String(s) => s,
+        'Int(i) => `\{i}`,
+        'Float(f) => `\{f}`,
+        'Bool(b) => match b { 'True => "true", 'False => "false" },
     }
+};
+
+def binding_texts: Array(String) = array.map(query.bindings, val_text);
+
+def check_bindings_nonempty: Bool = array.length(query.bindings) > 0;
+
+def check_bindings_contain_values: Bool = do {
+    let texts = binding_texts;
+    array.any(texts, fn(t) { t == "2026-04" }) &&
+    array.any(texts, fn(t) { t == "2026-06" }) &&
+    array.any(texts, fn(t) { t == "Gold" }) &&
+    array.any(texts, fn(t) { t == "East China" }) &&
+    array.any(texts, fn(t) { t == "10" })
+};
+
+# ---------------------------------------------------------------------------
+# 检查 7：profile 约束（operators(plan) <= profile）
+# ---------------------------------------------------------------------------
+
+def check_profile: Bool = qb.plan_within_profile(logistics_profile, plan);
+
+# ---------------------------------------------------------------------------
+# 检查 8：Query 确定性（同 Plan 两次 transform 逐字节相同）
+# ---------------------------------------------------------------------------
+
+def query2: qb.Query = qb.transform_sqlite(plan);
+
+def check_determinism_sql: Bool = query.sql == query2.sql;
+
+def check_determinism_bindings: Bool = eq.equal(query.bindings, query2.bindings);
+
+# ---------------------------------------------------------------------------
+# 汇总：任一检查失败则 fail!，否则输出 ok
+# ---------------------------------------------------------------------------
+
+def all_checks: Fn() -> Bool = fn() {
+    check_revision &&
+    check_source &&
+    check_projection_shape &&
+    check_projection_aliases &&
+    check_joins_cover &&
+    check_join_kinds &&
+    check_group_by_count &&
+    check_filter_shape &&
+    check_unprojected_filter_path &&
+    check_ordering &&
+    check_limit &&
+    check_bindings_nonempty &&
+    check_bindings_contain_values &&
+    check_profile &&
+    check_determinism_sql &&
+    check_determinism_bindings
+};
+
+export def output: String = if all_checks() {
+    "verify-ok: all checks passed"
+} else {
+    fail!("verify failed: one or more checks did not pass")
 };

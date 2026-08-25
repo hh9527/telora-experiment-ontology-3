@@ -1,0 +1,20 @@
+{
+  "artifacts": [
+    "lang-learn.a3"
+  ],
+  "artifacts_published": [
+    {
+      "artifact": "lang-learn.a3",
+      "mtime_ns": 1787634904666712012
+    }
+  ],
+  "inputs": {
+    "lang-learn.a3": 1787634849555759379
+  },
+  "role": "a3",
+  "schema": "telora.oc-task-attempt/v1",
+  "started_at_ns": 1787634856435532204,
+  "status": "submitted",
+  "submitted_at_ns": 1787634904666804531,
+  "task_id": "a3-1787634856435532204"
+}

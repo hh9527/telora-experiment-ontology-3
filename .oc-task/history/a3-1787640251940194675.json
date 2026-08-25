@@ -1,0 +1,20 @@
+{
+  "artifacts": [
+    "ent-1-query-surface.a3"
+  ],
+  "artifacts_published": [
+    {
+      "artifact": "ent-1-query-surface.a3",
+      "mtime_ns": 1787640514188982702
+    }
+  ],
+  "inputs": {
+    "ent-1-query-surface.a3": 1787640251751810684
+  },
+  "role": "a3",
+  "schema": "telora.oc-task-attempt/v1",
+  "started_at_ns": 1787640251940194675,
+  "status": "submitted",
+  "submitted_at_ns": 1787640514189085635,
+  "task_id": "a3-1787640251940194675"
+}

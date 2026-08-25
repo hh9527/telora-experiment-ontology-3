@@ -1,0 +1,187 @@
+# query-builder/src/sqlite.telora
+# SQLite 具体化：把已验证的 Plan 确定性地转换为参数化 Query。
+# 转换是纯且确定的：同一个合法 Plan 逐字节产生相同 SQL 与相同顺序的 bindings。
+# 所有动态值都进入 bindings；transform 只生成 "?" 占位符，不承担字符串 escape。
+
+import "std/array" as array;
+import "std/string" as string;
+import "@src/types.telora" as types;
+import "@src/validate.telora" as validate;
+
+# 渲染中间值：SQL 片段 + 该片段内按源码顺序收集的绑定值。
+type Fragment = struct {
+    sql: String,
+    bindings: Array(types.Val),
+};
+
+def fragment: Fn(String) -> Fragment = fn(sql) {
+    {sql: sql, bindings: [].ty!(Array(types.Val))}
+};
+
+def join_fragments: Fn(Array(Fragment), String) -> Fragment = fn(parts, sep) {
+    let sql_parts = array.map(parts, fn(p) { p.sql });
+    let bindings = array.fold(parts, [].ty!(Array(types.Val)), fn(acc, p) { array.concat([acc, p.bindings]) });
+    {sql: string.join(sql_parts, sep), bindings: bindings}
+};
+
+def render_column: Fn(types.ColumnRef) -> Fragment = fn(ref) {
+    {sql: `"\{ref.alias}"."\{ref.column}"`, bindings: [].ty!(Array(types.Val))}
+};
+
+def render_value: Fn(types.Val) -> Fragment = fn(value) {
+    {sql: "?", bindings: [value]}
+};
+
+def scalar_sql_name: Fn(types.ScalarFunc) -> String = fn(func) {
+    match func {
+        'Substr => "substr",
+        'Length => "length",
+        'Upper => "upper",
+        'Lower => "lower",
+        'Abs => "abs",
+    }
+};
+
+def render_value_expr: Fn(types.ValueExpr) -> Fragment = fn(expr) {
+    match expr {
+        'Column(ref) => render_column(ref),
+        'Value(value) => render_value(value),
+        'Scalar(call) => {
+            let name = scalar_sql_name(call.func);
+            let args = join_fragments(array.map(call.args, render_value_expr), ", ");
+            {sql: `\{name}(\{args.sql})`, bindings: args.bindings}
+        },
+    }
+};
+
+def compare_sql: Fn(types.CompareOp) -> String = fn(op) {
+    match op {
+        'Eq => "=",
+        'Ne => "<>",
+        'Lt => "<",
+        'Le => "<=",
+        'Gt => ">",
+        'Ge => ">=",
+    }
+};
+
+def render_bool_expr: Fn(types.BoolExpr) -> Fragment = fn(expr) {
+    match expr {
+        'Compare(cmp) => {
+            let l = render_value_expr(cmp.left);
+            let r = render_value_expr(cmp.right);
+            let sym = compare_sql(cmp.op);
+            {sql: `\{l.sql} \{sym} \{r.sql}`, bindings: array.concat([l.bindings, r.bindings])}
+        },
+        'And(items) => {
+            let joined = join_fragments(array.map(items, render_bool_expr), " AND ");
+            {sql: `(\{joined.sql})`, bindings: joined.bindings}
+        },
+        'Or(items) => {
+            let joined = join_fragments(array.map(items, render_bool_expr), " OR ");
+            {sql: `(\{joined.sql})`, bindings: joined.bindings}
+        },
+        'Not(inner) => {
+            let part = render_bool_expr(inner);
+            {sql: `NOT (\{part.sql})`, bindings: part.bindings}
+        },
+    }
+};
+
+def aggregate_sql_name: Fn(types.AggregateFunc) -> String = fn(func) {
+    match func {
+        'Count => "count",
+        'Sum => "sum",
+        'Avg => "avg",
+        'Min => "min",
+        'Max => "max",
+    }
+};
+
+def render_select_expr: Fn(types.SelectExpr) -> Fragment = fn(expr) {
+    match expr {
+        'Value(ve) => render_value_expr(ve),
+        'Agg(call) => {
+            let arg = render_value_expr(call.arg);
+            let name = aggregate_sql_name(call.func);
+            let distinct = if call.distinct { "distinct " } else { "" };
+            {sql: `\{name}(\{distinct}\{arg.sql})`, bindings: arg.bindings}
+        },
+    }
+};
+
+def render_project_item: Fn(types.ProjectItem) -> Fragment = fn(item) {
+    let e = render_select_expr(item.expr);
+    {sql: `\{e.sql} AS "\{item.alias}"`, bindings: e.bindings}
+};
+
+def render_table_source: Fn(types.TableSource) -> Fragment = fn(t) {
+    {sql: `"\{t.name}" AS "\{t.alias}"`, bindings: [].ty!(Array(types.Val))}
+};
+
+def render_join: Fn(types.Join) -> Fragment = fn(j) {
+    let kind = match j.kind {
+        'Inner => "INNER JOIN",
+        'Left => "LEFT JOIN",
+    };
+    let target = render_table_source(j.table);
+    let conds = array.map(j.on, fn(c) {
+        let l = render_column(c.left);
+        let r = render_column(c.right);
+        {sql: `\{l.sql} = \{r.sql}`, bindings: array.concat([l.bindings, r.bindings])}
+    });
+    let on = join_fragments(conds, " AND ");
+    {sql: `\{kind} \{target.sql} ON \{on.sql}`, bindings: array.concat([target.bindings, on.bindings])}
+};
+
+def render_order_item: Fn(types.OrderItem) -> Fragment = fn(item) {
+    let e = render_select_expr(item.expr);
+    let dir = match item.dir {
+        'Asc => "ASC",
+        'Desc => "DESC",
+    };
+    {sql: `\{e.sql} \{dir}`, bindings: e.bindings}
+};
+
+# transform_sqlite: Plan -> Query。先做结构校验（structure: 失败），再按规范顺序渲染
+# SELECT / FROM / JOIN / WHERE / GROUP BY / ORDER BY / LIMIT。
+def transform_sqlite: Fn(types.Plan) -> types.Query = fn(plan) {
+    let _v = validate.check_structure(plan);
+    let select = join_fragments(array.map(plan.projection, render_project_item), ", ");
+    let from = render_table_source(plan.source);
+    let parts: Array(Fragment) = [
+        {sql: `SELECT \{select.sql}`, bindings: select.bindings},
+        {sql: `FROM \{from.sql}`, bindings: from.bindings},
+    ];
+    let parts = array.fold(plan.joins, parts, fn(acc, j) { array.push(acc, render_join(j)) });
+    let parts = match plan.filter {
+        'Some(f) => {
+            let rf = render_bool_expr(f);
+            array.push(parts, {sql: `WHERE \{rf.sql}`, bindings: rf.bindings})
+        },
+        'None => parts,
+    };
+    let parts = if array.length(plan.group_by) > 0 {
+        let rg = join_fragments(array.map(plan.group_by, render_value_expr), ", ");
+        array.push(parts, {sql: `GROUP BY \{rg.sql}`, bindings: rg.bindings})
+    } else { parts };
+    let parts = if array.length(plan.order_by) > 0 {
+        let ro = join_fragments(array.map(plan.order_by, render_order_item), ", ");
+        array.push(parts, {sql: `ORDER BY \{ro.sql}`, bindings: ro.bindings})
+    } else { parts };
+    let parts = match plan.limit {
+        'Some(n) => array.push(parts, {sql: "LIMIT ?", bindings: ['Int(n)]}),
+        'None => parts,
+    };
+    let sql = string.join(array.map(parts, fn(p) { p.sql }), " ");
+    let bindings = array.fold(parts, [].ty!(Array(types.Val)), fn(acc, p) { array.concat([acc, p.bindings]) });
+    {sql: sql, bindings: bindings}
+};
+
+# build_query: 先 validate（profile: / structure: 失败），再 transform_sqlite。
+def build_query: Fn(types.PlanProfile, types.Plan) -> types.Query = fn(profile, plan) {
+    let validated = validate.validate(profile, plan);
+    transform_sqlite(validated)
+};
+
+export { transform_sqlite, build_query };

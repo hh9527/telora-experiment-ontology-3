@@ -1,0 +1,20 @@
+{
+  "artifacts": [
+    "edsl.a2"
+  ],
+  "artifacts_published": [
+    {
+      "artifact": "edsl.a2",
+      "mtime_ns": 1787638715662472431
+    }
+  ],
+  "inputs": {
+    "edsl.a2": 1787637110836305962
+  },
+  "role": "a2",
+  "schema": "telora.oc-task-attempt/v1",
+  "started_at_ns": 1787637110928561590,
+  "status": "submitted",
+  "submitted_at_ns": 1787638715662575995,
+  "task_id": "a2-1787637110928561590"
+}

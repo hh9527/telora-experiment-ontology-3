@@ -1,41 +1,43 @@
 # A4 对公共查询面的检视意见
 
-依据 `intent-1/INTENT.md` 的私有文字意图，检视最新修订的
-`ent-1/QUERY-DESIGNER-TUTORIAL.md` 与 `ent-1/PUBLIC-QUERY-CONTRACT.md`。
-总体结论：上一轮提出的三个具体问题均已在本轮修订中解决；两个意图都能用公共
-词汇完全忠实表达，未发现剩余的具体歧义、缺口或不必要泄漏，不阻塞 Request
-构造。
+检视对象：`ent-1/QUERY-DESIGNER-TUTORIAL.md` 与 `ent-1/PUBLIC-QUERY-CONTRACT.md`
+（送审修订版）。上一轮提出的问题已在修订版中得到解决，逐项确认如下。本轮没有新的
+阻断性歧义。
 
-## 上一轮意见的处理状态（本轮修订已解决）
+## 已解决（修订版）
 
-1. **`ordering` 数组优先级语义已说明。** 教程与契约均明确：`ordering` 数组
-   顺序即排序优先级，第一个条目是主排序键，第二个条目是第一个打破并列的键，
-   依此类推。与合法意图“订单数降序为主、月份/客户等级/地区名称依次升序”一致。
-2. **`Value`/`Val` 公共变体与 JSON 编码已枚举。** 新增“输入值与绑定值的 JSON
-   形状”章节：Request 输入使用 `Value` 编码（`"None"` 单元、`{"String": "..."}`
-   标量，其余标量/复合形式因种类不匹配会被拒绝）；`bindings` 使用 `Val` 编码
-   （`{"Int":n}`、`{"String": "..."}`、`{"Float":f}`、`{"Bool":b}`，无 `"None"`
-   单元形式）。并说明二者是不同 nominal 类型，只是 `String` variant JSON 形状
-   恰好相同。
-3. **教程 JSON 示例 `input` 编码差异已解释。** 同一 `Value` 编码下不同 variant
-   的规范 JSON 写法已由上述章节说明，不再构成误导。
+1. **筛选值的规范表示**（原高优先级）：已解决。
+   - `OrderMonth`：规范格式明确为零填充 `YYYY-MM`（教程 §4，契约 §3），并说明只有
+     该格式使 String 字典序与月份顺序一致；月份区间（边界包含）示例给出
+     `'Ge "2026-04"` + `'Le "2026-06"`。
+   - `CustomerTier`：给出规范业务值 `"Gold"`、`"Silver"`、`"Bronze"`（示例）。
+   - `OriginRegion`：给出规范业务值 `"East China"`（华东）等（示例），并说明
+     `"Gold"` 与 `"East China"` 是合法意图使用的规范 vocabulary 一部分。
 
-## 确认无问题（供 Host 整合时参考）
+2. **`qb.Val` 变体未完整公开**（原中优先级）：已解决。契约 §4 完整列出 `'String` /
+   `'Int` / `'Float` / `'Bool` 四个公共变体及适用范围，并明确当前可筛选维度全部为
+   文本、必须使用 `'String(...)`。
 
-- 合法意图（2026 年 4–6 月、Gold 客户、华东发货、按订单数降序取前 10 组）：
-  - 指标：`OrdersCreated`（订单级）。
-  - 筛选：`OrderMonth` `Ge "2026-04"` + `Le "2026-06"`（闭区间，与“4 月到 6 月
-    期间”一致）；`CustomerTier` `Eq "Gold"`；`OriginRegion` `Eq "华东"`。三者
-    均为 `FilterableDimensionId`，使用的 op（`'Eq`/`'Ge`/`'Le`）属于获准集合，
-    `input` 为 `Value` 的 `'String`。
-  - 分组维度：`OrderMonth`、`CustomerTier`、`OriginRegion`（订单级可达，业务
-    定义与意图一致），三个维度完整保留。
-  - 排序：`Measure(OrdersCreated) Desc` + `Dimension(OrderMonth) Asc` +
-    `Dimension(CustomerTier) Asc` + `Dimension(OriginRegion) Asc`；目标均来自
-    已请求项，数组顺序符合“订单数降序为主、相同时按月份/客户等级/地区名称升序”。
-  - `limit`：`'Some(10)`（正整数 Top N）。
-  - 指标与维度 grain 一致（订单级）。
-- 非法意图 `OrdersCreated` + `ProductCategory` 分组：`ProductCategory` 仅货品行
-  级可达，订单级只能经发散关系到达，契约与教程均明确拒绝。可忠实构造 Request
-  并验证整体失败、无 Query，无需删除商品类别、改变指标 grain 或替换维度。
-- 重复项行为、失败语义、确定性/参数化保证与两个意图相容。
+3. **`DeliveryException` 不可用却出现在词汇中**（原低优先级）：已解决。契约 §2 与
+   教程 §7 说明其保留在封闭 vocabulary 中是为了对未授权业务意图给出稳定诊断，并给出
+   失败示例；`ProductCategory` 的 fan-out 拒绝语义也明确。
+
+4. **文本维度区间筛选缺少示例**（原低优先级）：已解决。教程 §4/§6 与契约 §3 给出
+   `'Ge` + `'Le` 的边界包含区间示例。
+
+## 本轮剩余观察（非阻断）
+
+- 教程 §6 的“通用组合示例”与合法意图具有相同维度集合与排序模式，但月份区间不同
+  （2026-01..2026-03）；作为组合规则示例合理，不构成针对隐藏意图的预写答案。
+- 无其他词汇、契约、教程或 lowering 的具体歧义、缺口或不必要泄漏需要报告。
+
+## 实际使用后的反馈（非阻断）
+
+- `lower` 的返回类型 `qb.Query` 不由公共 facade 导出（契约 §9），公共文档也未显式
+  列出 Query 的公开字段名。设计者从教程 §8 的“SQL 文本 + 有序 bindings”与真实输出
+  JSON 推断出 `sql` / `bindings` 两个字段后才能写 verify 代码；建议在契约中显式
+  写出 Query 的公开形状（`{sql: String, bindings: Array(Val)}`）。
+- 实际 lowering 验证了契约 §7 的确定性：同一合法 Request 重复调用 `lower` 的 JSON
+  序列化逐字节相同；四个非法场景（fan-out、非正 limit、未请求排序目标、类型不合规
+  筛选值）的诊断消息与契约 §8 表格完全一致。无其他问题。
+

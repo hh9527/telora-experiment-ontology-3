@@ -1,0 +1,20 @@
+{
+  "artifacts": [
+    "answer.a5"
+  ],
+  "artifacts_published": [
+    {
+      "artifact": "answer.a5",
+      "mtime_ns": 1787642472004484989
+    }
+  ],
+  "inputs": {
+    "answer.a5": 1787642455961364368
+  },
+  "role": "a5",
+  "schema": "telora.oc-task-attempt/v1",
+  "started_at_ns": 1787642456034718153,
+  "status": "submitted",
+  "submitted_at_ns": 1787642472004597385,
+  "task_id": "a5-1787642456034718153"
+}

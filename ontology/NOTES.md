@@ -1,154 +1,88 @@
-# A2 实现笔记：EnterpriseKnowledge eDSL
+# NOTES：设计、验证结果与限制
 
-## 交付物
+## 1. 设计概览
 
-- `ontology/src/ontology.telora`：领域无关的 eDSL 核心（facts -> catalog ->
-  安全路径 -> prepared lowering）。
-- `ontology/src/example.telora`：虚构的 conference analytics 知识（非物流领域）。
-- `ontology/src/knowledge_consumer.telora`：跨模块 consumer（复用同一份 prepared）。
-- `ontology/src/bin/main.telora`：成功示例（Request -> Plan -> Query，含筛选/
-  排序/Top N）。
-- `ontology/src/bin/verify.telora`：17 项断言验证。
-- `ontology/src/bin/invalid.telora`：16 类非法请求失败诊断。
-- `ontology/tests/ontology.telora`：公共类型与模块契约检查。
-- `ontology/DSL-TUTORIAL.md`、`ontology/PUBLIC-CONTRACT.md`、本文件。
+`ontology/src/lib.telora` 提供领域无关的 EnterpriseKnowledge eDSL：
 
-`ontology/telora-deps.json` 未修改。未读取 QueryBuilder 设计/源码/tests/notes，
-未读取企业 DOMAIN 或源码。
+- 企业作者用 nominal entity types + typed properties 表达知识；能力（measure/
+  dimension/filter）、物理列与关系都就近挂在 member/type property 上，没有平行
+  的 EntityId/AttributeId/String 事实目录。
+- `@knowledge(revision, profile)` root provider 一次性读取 root 字段显式列出的
+  实体类型，收集 property、验证关系图与能力、构建索引、计算安全路径、准备
+  closures，发布 `KnowledgePayload`（property 形式，跨模块经 evidence 复用）。
+- `lower_with(payload, req)` 是 hot path：只消费 payload 的规范索引、路径与
+  closures，从不重新枚举 metadata、重建关系图或执行 BFS。
+- Plan/PlanProfile/Query 全部来自 QueryBuilder 公共交付；lowering 末尾调用
+  `qb.validate` 后才发布 Plan。
 
-## 设计决策
+## 2. 关键实现决策
 
-1. **身份全部是 nominal TypeId**：实体身份 = 具名 Struct；能力（measure /
-   dimension）身份 = 具名空 Struct（capability Type）。请求 `id` 字段是 `Type`。
-   不使用 String/Atom 平行目录；`alias` 只是 SQL 渲染名。原因：实测 Telora 的
-   struct 字段类型不接受 `Atom`（`fields.id.tag must be an Atom`），而 `Type`
-   是合法字段类型且 `==` 按名义身份比较。
+- **Request 具体类型**：`MeasureId`/`DimensionId`/`Subject` 用 String 作为封闭
+  业务 vocabulary（交换协议）；`FilterInput = qb.Val` 使筛选值天然参数化。
+  排序目标用封闭 `OrderTarget = 'Measure(id) | 'Dimension(id)` 变体区分，不用
+  裸 Type 加查找顺序推断类别。
+- **computed dimension**：表达式与 dimension 绑定（`ComputedProperty.exprs` 中
+  的 `dimension_id`），筛选/分组/排序复用同一规范表达式；字面量 `'Literal(v)`
+  一律 lower 为绑定值。
+- **property fold**：同一 carrier 的多个 decorator 按源码顺序合并（relation
+  折叠为关系数组、member 折叠为能力数组），并在 verify 中验证。
+- **安全路径**：prepare 阶段对每个实体做 BFS（safe 边，最短边数优先，同长度
+  按目录索引序列字典序最小，最大深度 8），并计算 union 可达性分类
+  （safe / fan-out-only / missing）。lowering 只查表。
+- **canonical member index**：`type_desc.fields` 返回的顺序（当前实现按成员名
+  排序）是 member 的内部身份；computed 表达式用该索引引用同实体成员。
 
-2. **decorator 配置参数只接受内建字面量**：实测用户枚举（`AggKind` 等）不能作为
-   decorator 配置实参（`'Sum is not assignable to AggKind`）。因此 decorator 用
-   Atom 字面量接收聚合/算子/种类/标量，在装饰期通过 `atom_to_*` 转换并 fail!
-   未知值。属性载体仍存封闭枚举，公共类型保持精确。
-
-3. **property 读取发生在 def 上下文**：实测 type provider 内部只能读取自身
-   member property，不能跨类型读取（反射出的 `Type` 值作为 owner 被拒绝：
-   `declared value owner is not a declared Type`）；而带 `TypeOf(E)` 参数的泛型
-   def 可以读取任意已声明类型的 type/member property。因此实体清单由
-   `collect_entity(T)`（泛型 def）显式收集，`prepare_root` 在 def 上下文完成
-   验证与索引；这满足 DESIGN.md 的"root 显式列出实体、不依赖全局扫描"。
-
-4. **grain 与路径**：所有 measure 必须位于同一基点实体（`fail!` 拒绝冲突）；
-   维度实体经 BFS（仅 safe 边）选最短路径，同长度按关系目录索引序列字典序
-   最小，深度上限 8，有向环稳定；fan-out 边只参与可达性分类（fan-out-only
-   目标拒绝）。`base_paths`/`reach` 为每个实体预计算，hot path 只查索引。
-
-5. **反向 fan-out 派生**（Host feedback 修复）：`@relation` 只挂在持有 FK 的
-   字段上（物理方向 child -> parent）；preparation 用 `add_derived_fanout` 从
-   每条 safe child -> parent FK 边派生反向 parent -> child fan-out 边。派生边
-   只进入 `reach`（可达性分类），绝不进入 `base_paths`（safe path）或最终
-   join。这样 `Session -> Feedback -> Response -> Rating` 链可被识别为
-   only-via-fan-out，请求其维度产生
-   `dimension target only reachable via fan-out relation` 且不发布部分
-   Plan/Query。派生边的 `via_field` 无物理含义（置 0）。
-
-6. **filter 语义**：measure 的 filter 是查询级人口过滤（全局 WHERE，`And`
-   合并），字面量与过滤值绑定化。多人群指标应拆分为多请求（文档化限制）。
-
-7. **profile 验证**：`assemble_plan` 最后调用 `qb.validate(plan, profile)`，
-   越界 `fail!`。`prepared_narrow`（排除 `'Gt`）演示收窄 profile 的拒绝路径。
-
-8. **参数化 filter/ordering/limit**（Host feedback 修复）：`QueryRequest` 增加
-   `filters`（有类型维度筛选，`FilterRequest = {id, subject, op, input}`，op 取
-   `Eq/Ne/Gt/Ge/Lt/Le`）、`ordering`（`OrderRequest = {target: OrderTarget,
-   direction}`，`OrderTarget = enum { 'Measure(Type), 'Dimension(Type) }` 显式
-   区分类别，目标必须是已请求能力）、`limit`（可选正整数 Top N）。筛选维度可
-   不出现在 projections/group_by，但其实体路径并入 join（共享边去重）；多个筛选
-   按请求顺序以 `And` 组合；值经 `value_to_val` 绑定化。排序只从已解析规范
-   表达式构造 `OrderItem`（聚合调用或维度表达式），保持请求顺序以支持"指标降序
-   + 维度升序"稳定 tie-break。limit 非正整数原子失败，成功写入 `Plan.limit`。
-
-9. **筛选能力显式声明**（Host feedback 第二轮修复）：只有 `dimension_typed` /
-   `computed_dimension_typed`（携带 kind）的维度可进入 filters；kind = None
-   产生 `dimension has no filter capability` 原子失败。computed 维度筛选复用其
-   规范表达式（`substr(created_at, ?, ?) >= ?`），内部字面量与筛选值都进入
-   bindings，不退回原始列、不复制 capability。
-
-## 验证结果
+## 3. 验证结果
 
 ```text
-./bin/telora run main -C ontology
-  -> revision=conference-ontology-v1; projections=6; group_by=3; joins=1;
-     ordering=[sum desc | s.track asc]; limit=5;
-     sql=SELECT count(*) AS SessionCount, sum(s.capacity) AS TotalCapacity,
-     avg(s.duration_min) AS AvgDuration, s.track AS Track,
-     substr(s.created_at, ?, ?) AS CreatedMonth, sp.org AS SpeakerOrg
-     FROM conference_sessions AS s
-     INNER JOIN conference_speakers AS sp ON s.speaker_id = sp.speaker_id
-     WHERE (((s.track = ?) AND (substr(s.created_at, ?, ?) >= ?))
-       AND (substr(s.created_at, ?, ?) <= ?))
-     GROUP BY s.track, substr(s.created_at, ?, ?), sp.org
-     ORDER BY sum(s.capacity) DESC, s.track ASC LIMIT ?
-     bindings=[1,7,AI,1,7,2026-04,1,7,2026-06,1,7,5]
-
-./bin/telora run verify -C ontology
-  -> checks=17 ok（property fold / 请求覆盖 / 关系选择 / profile 覆盖 /
-     重复 lowering 确定性 / 跨模块 prepared behavior / 受控过滤 / 图算法 /
-     路径字典序 / 派生反向 fan-out 边 / 示例反向 fan-out 链 / 等值筛选 /
-     范围筛选 / 未投影筛选维度 / 排序 / Top N / computed 维度筛选）
-     measures=5; dimensions=6; relations=5（author 声明）; base_paths=6
-
-./bin/telora run invalid -C ontology --best-effort
-  -> 16 个独立失败根全部产生诊断，summary status: "error"，无 Entry effect：
-     unknown measure capability / unauthorized measure capability /
-     unknown dimension capability / measure input mismatch x2 /
-     dimension does not accept input / plan is out of profile /
-     dimension target only reachable via fan-out relation（派生链 RatingScore）
-     / unknown filter dimension capability / filter input mismatch /
-     filter dimension target only reachable via fan-out relation /
-     dimension has no filter capability（SessionTitle）/
-     ordering measure target was not requested /
-     ordering dimension target was not requested /
-     limit must be a positive integer x2 / measure grain conflict /
-     dimension target only reachable via fan-out relation（显式 FanOut 边）
-
-./bin/telora check @test/ontology.telora -C ontology
-  -> status: "ok"（revision、profile、实体清单、plan 有效、字面量绑定化、
-     filter 绑定化、派生反向 fan-out 可达性、维度筛选、computed 筛选、
-     排序与 Top N）
-
-./bin/telora query exports @bin/main.telora -C ontology
-  -> output: String
+./bin/telora run main -C ontology                     -> 输出含非空 bindings 的参数化 SQL（含 Text 范围双 String bindings）
+./bin/telora run verify -C ontology                   -> 9 组检查全部通过
+./bin/telora run invalid -C ontology --best-effort    -> 14 类非法请求全部诊断且无 Plan/Query
+./bin/telora check @test/ontology.telora -C ontology  -> status: ok
+./bin/telora query exports @bin/main.telora -C ontology -> 入口接口可见
 ```
 
-## 与 DESIGN.md 的对应
+verify 覆盖：property fold、安全路径分类、请求覆盖（每个请求恰有一个投影）、
+关系选择顺序、等值与范围筛选（computed dimension 复用规范表达式、Text 维度
+Ge/Le 生成两个 String bindings）、未投影筛选维度、指标降序 + 维度升序、Top N、
+bindings 顺序、profile 覆盖（含受限 profile 拒绝）、重复 lowering 确定性、
+跨模块 prepared behavior。
 
-- metadata -> validated ontology root -> prepared `Fn(Request) -> Plan` ✓
-  （`prepare_root` + `PreparedKnowledge.lower`）
-- 实体用具名 Struct；member/type typed property 就近表达局部事实 ✓
-- root 显式列出实体；provider 一次性收集/验证/发布 prepared payload ✓
-- 六步 lowering（解析授权、输入校验、grain 兼容、推导维度实体并选安全路径、
-  组装 Plan、profile 验证）✓
-- 公共 API 不返回 Rejection/诊断数组；失败用 `fail!` 携带原始 subject ✓
-- 热路径只消费 prepared 索引/路径/closure，不重扫 metadata/BFS ✓
-- Plan 保留 revision、基础源、有序投影、与维度一致的 grouping、规范顺序的关系 ✓
-- 受控表达式字面量绑定化，无预渲染 SQL ✓
-- 参数化业务查询：有类型维度筛选（Eq/Ge/Le）、已请求能力排序、Top N ✓
-- 不使用 Any/Dyn/native 擦除公共边界 ✓
-- 成功示例调用 transform_sqlite 展示 Query（非 eDSL API）✓
+invalid 覆盖：未知/未授权 measure、非法 measure 输入、未知/未授权 dimension、
+缺失筛选能力（可分组但不可筛选的 `sku_prefix`）、非法筛选值、Flag 范围比较
+失败（`review_verified` Ge）、Text 维度用 Number 值做范围比较失败、未请求排序
+目标、非正 limit、measure grain 冲突、不可达筛选维度、fan-out-only 筛选维度。
 
-## 限制与说明
+筛选值规则（本轮按 Host 反馈修订）：`Text` 与 `Number` 维度都支持
+`Eq/Ge/Le`（Text 沿用 String 字典序）；`Flag` 只允许 `Eq`；值类型必须与
+value_kind 匹配，不能把 Text 伪装成 Number。
 
-- 请求 id 是 capability Type，外部 JSON intent 的 measure/dimension 业务
-  vocabulary 与 TypeId 的映射由知识作者在边界处完成（本 eDSL 不复制领域事实）。
-- `td.fields` 的 canonical member index 按字段名字母序（实测），eDSL 全程使用
-  该索引，作者无需关心；join 方向与列映射经实体自身 facts 解析。
-- 派生反向 fan-out 边的 `via_field` 无物理含义（置 0），且从不进入 join；
-  公共 `relations` 只包含作者声明的 relation（SSOT），派生边体现为 `reach`
-  分类。
-- 排序目标必须是已请求能力（`OrderTarget` 显式区分 measure/dimension）；排序/
-  筛选不引入额外投影或 group_by（筛选维度路径只并入 join）。
-- 只有声明筛选能力（kind）的维度可筛选；computed 维度筛选复用其规范表达式。
-- 聚合种类为 QB 子集（Count/Sum/Avg/Min/Max）；ScalarFn 为 QB 子集
-  （Substr/Lower/Upper/Length/Trim/Abs/Round/Floor/Ceil）。
-- 无顶层 `SELECT DISTINCT`（QB 边界）；`allow_distinct` 仅约束 `AggCall.distinct`，
-  本 eDSL 的聚合不产生 distinct。
-- 表达式深度由 QB `max_expr_depth = 32` 约束；本 eDSL 产出的表达式很浅。
+## 4. 限制与已知边界
+
+- **L1（平台）**：typed property 发布时，payload 内**枚举数组元素**会丢失名义
+  身份（单个枚举字段与 struct 数组不受影响），导致重建的 `qb.PlanProfile`
+  被 QueryBuilder 拒绝。缓解：payload 只存 profile 原始数据（Bool + 枚举名
+  String），lowering 时重建全新的 `qb.PlanProfile`。relations 的单个 join_kind
+  字段不受影响，仍按标准算子构造 join。
+- **L2（平台）**：decorator 参数位置的 enum singleton 不做声明枚举拓宽，因此
+  带枚举/记录/Type 参数的 decorator 需先命名（见教程第 2 节）。
+- **L3（平台）**：模块 def 不能前向引用尚未声明的类型（`TypeOf(X)` 要求 X 已
+  声明），因此实体类型须先于引用其 Type 的 helper 声明（见 sample 布局）。
+- **L4**：`type_desc.fields` 的 canonical 顺序按成员名排序（当前实现行为）；
+  教程已注明 computed 表达式按 canonical index 引用成员。
+- **L5**：computed 表达式只支持 QueryBuilder 标准标量（Substr/Length/Upper/
+  Lower/Abs），字面量只支持 `Val`；不支持任意算术表达式（QueryBuilder 本轮
+  scalar vocabulary 不包含算术）。
+- **L6**：MeasureInput/DimensionInput 在 Plan 构造中不起作用（本轮 QB 算子
+  无法表达加权聚合等），但仍作为能力有类型输入被校验并进入诊断。
+- **L7**：fan-out-only 或 missing 目标一律阻止 Plan 发布；本轮没有把 fan-out
+  join 写进 Plan 的路径（符合"任何不安全都阻止发布"）。
+- **L8**：Flag 维度示例 `review_verified` 位于 Reviews（从 Products 基实体仅
+  fan-out 可达），best-effort 下 Flag 范围比较失败之后还会追加一条
+  "filter dimension not safely reachable"；严格 run 只暴露第一条（值校验先行）。
+
+## 5. 跨模块行为
+
+`sample.telora` 发布 payload 与 `lower_sample`；`main`/`verify`/`tests` 从不同
+模块复用同一份 evidence payload 与 prepared closure，重复 lowering 结果逐字节
+一致。

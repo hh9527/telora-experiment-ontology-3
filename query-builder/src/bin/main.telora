@@ -1,54 +1,72 @@
-# Showcase: build a legal Plan with standard operators and lower it to a
-# parameterized SQLite Query.
+# query-builder/src/bin/main.telora
+# 展示合法 Plan 到参数化 SQLite Query 的完整流程：
+# 1) 用标准算子构造 Plan；2) validate(profile, plan)；3) transform_sqlite(plan)。
+
 import "std/array" as array;
 import "std/string" as string;
-import "@src/lib.telora" {
-    Plan, Val,
-    standard_profile, source, col_ref, col_expr, lit, scalar_call, agg_call,
-    ident, transform_sqlite,
-};
+import "@src/lib.telora" as qb;
 
-# A legal plan exercising sources, projections, a bound-value filter, an
-# equi-join, grouping with aggregates, ordering and a bound limit.
-def demo_plan: Fn() -> Plan = fn() {
-    {
-        revision: "orders-query-v3",
-        source: source("orders", "o"),
-        projections: [
-            {expr: col_expr("c", "country"), alias: ident("country")},
-            {expr: agg_call('Count, 'None, 'False), alias: ident("order_count")},
-            {expr: agg_call('Sum, 'Some(col_expr("o", "total")), 'False), alias: ident("total_revenue")},
-        ],
-        filter: 'Some(scalar_call('Gt, [col_expr("o", "total"), lit('Int(50))])),
-        joins: [
-            {kind: 'Inner, right: source("customers", "c"), on: [
-                {left: col_ref("o", "customer_id"), right: col_ref("c", "id")},
-            ]},
-        ],
-        group_by: [col_expr("o", "customer_id"), col_expr("c", "country")],
-        ordering: [
-            {expr: agg_call('Sum, 'Some(col_expr("o", "total")), 'False), direction: 'Desc},
-        ],
-        limit: 'Some(10),
-    }
-};
-
-def render_val: Fn(Val) -> String = fn(value) {
+def val_text: Fn(qb.Val) -> String = fn(value) {
     match value {
         'String(text) => `"\{text}"`,
         'Int(n) => `\{n}`,
         'Float(f) => `\{f}`,
-        'Bool(b) => match b { 'True => "True", 'False => "False" },
+        'Bool(b) => if b { "true" } else { "false" },
     }
 };
 
-def render_bindings: Fn(Array(Val)) -> String = fn(bindings) {
-    string.join(array.map(bindings, render_val), ", ")
+def bindings_text: Fn(Array(qb.Val)) -> String = fn(values) {
+    string.join(array.map(values, val_text), ", ")
+};
+
+def bool_text: Fn(Bool) -> String = fn(b) {
+    if b { "true" } else { "false" }
+};
+
+# 合法 Plan：数据源、等值连接、投影（列/标量/聚合）、filter、分组、排序、limit。
+def build_plan: Fn() -> qb.Plan = fn() {
+    {
+        revision: "demo-orders-1",
+        source: {name: "orders", alias: "o"},
+        joins: [
+            {
+                kind: 'Left,
+                table: {name: "customers", alias: "c"},
+                on: [
+                    {left: {alias: "o", column: "customer_id"}, right: {alias: "c", column: "id"}},
+                ],
+            },
+        ],
+        projection: [
+            {expr: 'Value('Column({alias: "o", column: "id"})), alias: "order_id"},
+            {expr: 'Value('Column({alias: "c", column: "name"})), alias: "customer_name"},
+            {expr: 'Value('Scalar({func: 'Substr, args: ['Column({alias: "c", column: "name"}), 'Value('Int(1)), 'Value('Int(3))]})), alias: "name_prefix"},
+            {expr: 'Agg({func: 'Count, arg: 'Column({alias: "o", column: "id"}), distinct: 'True}), alias: "order_count"},
+        ],
+        filter: 'Some('And([
+            'Compare({op: 'Gt, left: 'Column({alias: "o", column: "total"}), right: 'Value('Int(100))}),
+            'Compare({op: 'Eq, left: 'Column({alias: "c", column: "tier"}), right: 'Value('String("gold"))}),
+        ])),
+        group_by: ['Column({alias: "o", column: "customer_id"})],
+        order_by: [
+            {expr: 'Agg({func: 'Count, arg: 'Column({alias: "o", column: "id"}), distinct: 'True}), dir: 'Desc},
+            {expr: 'Value('Column({alias: "c", column: "name"})), dir: 'Asc},
+        ],
+        limit: 'Some(25),
+    }
 };
 
 export def output: String = do {
-    let query = transform_sqlite(demo_plan(), standard_profile);
-    let sql_line = `sql: \{query.sql}`;
-    let bindings_line = `bindings: [\{render_bindings(query.bindings)}]`;
-    string.join([sql_line, bindings_line], "\n")
+    let profile = qb.full_profile();
+    let plan = build_plan();
+    let _validated = qb.validate(profile, plan);
+    let query = qb.transform_sqlite(plan);
+    let use = qb.operators(plan);
+    string.join([
+        `revision: \{plan.revision}`,
+        `profile: full (plan accepted: \{bool_text(qb.plan_within_profile(profile, plan))})`,
+        `operators: join=\{bool_text(use.uses_join)} join_kinds=[\{string.join(array.map(use.join_kinds, fn(k) { match k { 'Inner => "Inner", 'Left => "Left" } }), ", ")}] aggregation=\{bool_text(use.uses_aggregation)} distinct=\{bool_text(use.uses_distinct)} filter=\{bool_text(use.uses_filter)} group_by=\{bool_text(use.uses_group_by)} order_by=\{bool_text(use.uses_order_by)} limit=\{bool_text(use.uses_limit)}`,
+        `sql: \{query.sql}`,
+        `bindings: [\{bindings_text(query.bindings)}]`,
+    ], "\n")
 };

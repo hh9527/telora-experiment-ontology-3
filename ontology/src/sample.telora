@@ -1,0 +1,213 @@
+# =============================================================================
+# ontology/src/sample.telora — 虚构小型企业知识（企业作者视角）
+# =============================================================================
+# 本模块是 eDSL 的"企业侧"示例：用 nominal entity types + typed properties
+# 表达虚构的产品目录领域知识（不包含任何物流题面实体/表/列/公式/mapping）。
+# root provider 一次性编译为 prepared KnowledgePayload，hot path 只消费它。
+
+import "query-builder/lib.telora" as qb;
+import "std/type-desc" as type_desc;
+import "std/type-property" as property;
+import "std/type-property" { FieldPropertyCtx };
+import "@src/lib.telora" as edsl;
+
+# ---------------- member 级 decorators（无前向类型引用） ----------------
+
+def column_id: Fn(FieldPropertyCtx, Option(edsl.ColumnProperty)) -> edsl.ColumnProperty = edsl.column("id");
+def column_sku: Fn(FieldPropertyCtx, Option(edsl.ColumnProperty)) -> edsl.ColumnProperty = edsl.column("sku");
+def column_name: Fn(FieldPropertyCtx, Option(edsl.ColumnProperty)) -> edsl.ColumnProperty = edsl.column("name");
+def column_category_id: Fn(FieldPropertyCtx, Option(edsl.ColumnProperty)) -> edsl.ColumnProperty = edsl.column("category_id");
+def column_region_id: Fn(FieldPropertyCtx, Option(edsl.ColumnProperty)) -> edsl.ColumnProperty = edsl.column("region_id");
+def column_price: Fn(FieldPropertyCtx, Option(edsl.ColumnProperty)) -> edsl.ColumnProperty = edsl.column("price");
+def column_units: Fn(FieldPropertyCtx, Option(edsl.ColumnProperty)) -> edsl.ColumnProperty = edsl.column("units");
+def column_label: Fn(FieldPropertyCtx, Option(edsl.ColumnProperty)) -> edsl.ColumnProperty = edsl.column("label");
+def column_region_name: Fn(FieldPropertyCtx, Option(edsl.ColumnProperty)) -> edsl.ColumnProperty = edsl.column("region_name");
+def column_review_score: Fn(FieldPropertyCtx, Option(edsl.ColumnProperty)) -> edsl.ColumnProperty = edsl.column("review_score");
+def column_verified: Fn(FieldPropertyCtx, Option(edsl.ColumnProperty)) -> edsl.ColumnProperty = edsl.column("verified");
+def column_supplier_name: Fn(FieldPropertyCtx, Option(edsl.ColumnProperty)) -> edsl.ColumnProperty = edsl.column("supplier_name");
+
+def measure_product_count: Fn(FieldPropertyCtx, Option(edsl.MeasureProperty)) -> edsl.MeasureProperty =
+    edsl.measure("product_count", 'Count, 'False, 'True);
+def measure_total_value: Fn(FieldPropertyCtx, Option(edsl.MeasureProperty)) -> edsl.MeasureProperty =
+    edsl.measure("total_value", 'Sum, 'False, 'True);
+def measure_avg_price: Fn(FieldPropertyCtx, Option(edsl.MeasureProperty)) -> edsl.MeasureProperty =
+    edsl.measure("avg_price", 'Avg, 'False, 'True);
+def measure_units_total: Fn(FieldPropertyCtx, Option(edsl.MeasureProperty)) -> edsl.MeasureProperty =
+    edsl.measure("units_total", 'Sum, 'False, 'False);
+def measure_category_count: Fn(FieldPropertyCtx, Option(edsl.MeasureProperty)) -> edsl.MeasureProperty =
+    edsl.measure("category_count", 'Count, 'False, 'True);
+
+def dimension_product_name: Fn(FieldPropertyCtx, Option(edsl.DimensionProperty)) -> edsl.DimensionProperty =
+    edsl.dimension("product_name", 'True, 'Text, 'True);
+def dimension_product_units: Fn(FieldPropertyCtx, Option(edsl.DimensionProperty)) -> edsl.DimensionProperty =
+    edsl.dimension("product_units", 'True, 'Number, 'False);
+def dimension_sku_prefix: Fn(FieldPropertyCtx, Option(edsl.DimensionProperty)) -> edsl.DimensionProperty =
+    edsl.dimension("sku_prefix", 'False, 'Text, 'True);
+def dimension_name_length: Fn(FieldPropertyCtx, Option(edsl.DimensionProperty)) -> edsl.DimensionProperty =
+    edsl.dimension("name_length", 'True, 'Number, 'True);
+def dimension_category_label: Fn(FieldPropertyCtx, Option(edsl.DimensionProperty)) -> edsl.DimensionProperty =
+    edsl.dimension("category_label", 'True, 'Text, 'True);
+def dimension_region_name: Fn(FieldPropertyCtx, Option(edsl.DimensionProperty)) -> edsl.DimensionProperty =
+    edsl.dimension("region_name", 'True, 'Text, 'True);
+def dimension_review_score: Fn(FieldPropertyCtx, Option(edsl.DimensionProperty)) -> edsl.DimensionProperty =
+    edsl.dimension("review_score", 'True, 'Number, 'True);
+def dimension_review_verified: Fn(FieldPropertyCtx, Option(edsl.DimensionProperty)) -> edsl.DimensionProperty =
+    edsl.dimension("review_verified", 'True, 'Flag, 'True);
+def dimension_supplier_name: Fn(FieldPropertyCtx, Option(edsl.DimensionProperty)) -> edsl.DimensionProperty =
+    edsl.dimension("supplier_name", 'True, 'Text, 'True);
+
+# computed 表达式引用同一实体的 canonical member index（type_desc.fields 顺序）。
+# Products 的 canonical 顺序：category_id(0), id(1), name(2), price(3),
+# region_id(4), sku(5), units(6)。
+def computed_sku_prefix: Fn(FieldPropertyCtx, Option(edsl.ComputedProperty)) -> edsl.ComputedProperty =
+    edsl.computed("sku_prefix", 'Substr, ['Member(5), 'Literal('Int(1)), 'Literal('Int(3))]);
+def computed_name_length: Fn(FieldPropertyCtx, Option(edsl.ComputedProperty)) -> edsl.ComputedProperty =
+    edsl.computed("name_length", 'Length, ['Member(2)]);
+
+# ---------------- 实体级 decorators（无前向类型引用） ----------------
+
+def products_table: Fn(Type, Option(edsl.TableProperty)) -> edsl.TableProperty =
+    edsl.table("products", "p");
+def categories_table: Fn(Type, Option(edsl.TableProperty)) -> edsl.TableProperty =
+    edsl.table("categories", "c");
+def regions_table: Fn(Type, Option(edsl.TableProperty)) -> edsl.TableProperty =
+    edsl.table("regions", "r");
+def reviews_table: Fn(Type, Option(edsl.TableProperty)) -> edsl.TableProperty =
+    edsl.table("reviews", "rv");
+def suppliers_table: Fn(Type, Option(edsl.TableProperty)) -> edsl.TableProperty =
+    edsl.table("suppliers", "s");
+
+# ---------------- 虚构实体（先声明实体，再引用其 Type） ----------------
+
+@categories_table
+type Categories = struct {
+    @column_id
+    @measure_category_count
+    id: Int,
+    @column_label
+    @dimension_category_label
+    label: String,
+};
+
+@regions_table
+type Regions = struct {
+    @column_id
+    id: Int,
+    @column_region_name
+    @dimension_region_name
+    region_name: String,
+};
+
+@reviews_table
+type Reviews = struct {
+    @column_id
+    id: Int,
+    @edsl.column("product_id")
+    product_id: Int,
+    @column_review_score
+    @dimension_review_score
+    review_score: Int,
+    @column_verified
+    @dimension_review_verified
+    verified: Bool,
+};
+
+@suppliers_table
+type Suppliers = struct {
+    @column_id
+    id: Int,
+    @column_supplier_name
+    @dimension_supplier_name
+    supplier_name: String,
+};
+
+# ---------------- 实体类型 Type 值（relation 的 `to` 引用） ----------------
+
+def categories_ty: Type = type_desc.children(TypeOf(Categories))[0];
+def regions_ty: Type = type_desc.children(TypeOf(Regions))[0];
+def reviews_ty: Type = type_desc.children(TypeOf(Reviews))[0];
+
+def products_to_categories: Fn(Type, Option(edsl.RelationProperty)) -> edsl.RelationProperty =
+    edsl.relation(categories_ty, 'Safe, 'Inner, "category_id", "id");
+def products_to_regions: Fn(Type, Option(edsl.RelationProperty)) -> edsl.RelationProperty =
+    edsl.relation(regions_ty, 'Safe, 'Inner, "region_id", "id");
+def products_to_reviews: Fn(Type, Option(edsl.RelationProperty)) -> edsl.RelationProperty =
+    edsl.relation(reviews_ty, 'FanOut, 'Inner, "id", "product_id");
+
+@products_table
+@products_to_categories
+@products_to_regions
+@products_to_reviews
+type Products = struct {
+    @column_id
+    @measure_product_count
+    id: Int,
+    @column_sku
+    @computed_sku_prefix
+    @dimension_sku_prefix
+    sku: String,
+    @column_name
+    @computed_name_length
+    @dimension_name_length
+    @dimension_product_name
+    name: String,
+    @column_category_id
+    category_id: Int,
+    @column_region_id
+    region_id: Int,
+    @column_price
+    @measure_total_value
+    @measure_avg_price
+    price: Float,
+    @column_units
+    @measure_units_total
+    @dimension_product_units
+    units: Int,
+};
+
+# ---------------- profile ----------------
+
+def sample_profile: qb.PlanProfile = {
+    allow_filter: 'True,
+    allow_join: 'True,
+    join_kinds: ['Inner],
+    allow_aggregation: 'True,
+    aggregate_functions: ['Count, 'Sum, 'Avg],
+    allow_distinct: 'False,
+    allow_group_by: 'True,
+    allow_order_by: 'True,
+    allow_limit: 'True,
+    scalar_functions: ['Substr, 'Length],
+};
+
+# ---------------- root：显式列出实体，一次性 prepare ----------------
+
+@edsl.knowledge("catalog-1", sample_profile)
+type KnowledgeRoot = struct {
+    products: Products,
+    categories: Categories,
+    regions: Regions,
+    reviews: Reviews,
+    suppliers: Suppliers,
+};
+
+# ---------------- 已发布行为：跨模块 consumer 复用同一份 payload ----------------
+
+def payload: edsl.KnowledgePayload =
+    property.evidence@[edsl.KnowledgePayload, KnowledgeRoot](KnowledgeRoot, edsl.KnowledgePayload);
+
+def lower_sample: Fn(edsl.QueryRequest) -> qb.Plan = fn(req) {
+    edsl.lower_with(payload, req)
+};
+
+export {
+    Products,
+    Categories,
+    Regions,
+    Reviews,
+    Suppliers,
+    KnowledgeRoot,
+    sample_profile,
+    payload,
+    lower_sample,
+};

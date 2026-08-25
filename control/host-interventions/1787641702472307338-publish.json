@@ -1,0 +1,16 @@
+{
+  "host_forced": true,
+  "kind": "publish",
+  "recorded_at_ns": 1787641702472307338,
+  "schema": "telora.host-intervention/v1",
+  "targets": [
+    {
+      "artifact": "homework.a5",
+      "existed": true,
+      "host_forced": true,
+      "removed": true,
+      "schema": "telora.oc-artifact/v1"
+    }
+  ],
+  "test_id": "ontology-3-015"
+}

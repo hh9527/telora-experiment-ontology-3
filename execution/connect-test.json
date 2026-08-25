@@ -1,0 +1,8 @@
+{
+  "health": true,
+  "schema": "telora.opencode-connect-test/v1",
+  "session_id": "ses_fc8a90348ffeHg6o0bh2n4W5DA",
+  "test_id": "ontology-3-015",
+  "tested_at": "2026-08-25T13:14:02+08:00",
+  "transport": "opencode-loopback-http"
+}

@@ -1,0 +1,9 @@
+{
+  "artifact": "answer",
+  "host_forced": false,
+  "mtime_ns": 1787642304098254155,
+  "number": 25,
+  "published_at": "2026-08-25T15:18:24+08:00",
+  "reason": "publish",
+  "schema": "telora.oc-artifact/v1"
+}

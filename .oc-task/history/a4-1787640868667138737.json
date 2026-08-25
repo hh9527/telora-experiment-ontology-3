@@ -1,0 +1,20 @@
+{
+  "artifacts": [
+    "intent-1.a4"
+  ],
+  "artifacts_published": [
+    {
+      "artifact": "intent-1.a4",
+      "mtime_ns": 1787641214092863656
+    }
+  ],
+  "inputs": {
+    "intent-1.a4": 1787640868626019537
+  },
+  "role": "a4",
+  "schema": "telora.oc-task-attempt/v1",
+  "started_at_ns": 1787640868667138737,
+  "status": "submitted",
+  "submitted_at_ns": 1787641214092969817,
+  "task_id": "a4-1787640868667138737"
+}

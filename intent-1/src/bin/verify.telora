@@ -1,32 +1,58 @@
-import "ent-1/query.telora" as query;
-import "std/array" as array;
+# intent-1/src/bin/verify.telora
+# A4：重复 lowering 逐字节相同 + 验证公共结果契约：
+#   - SQL 只含占位符，不内联动态值（月份上下界/客户等级/地区/Top10）；
+#   - bindings 有序携带上述动态值；
+#   - 排序为指标降序 + 三项维度升序（稳定），LIMIT 为参数化占位符。
+
+import "@src/request.telora" { legal_request };
+import "ent-1/query.telora" as q;
 import "std/codec" as codec;
+import "std/value" { Value };
 import "std/json" as json;
 import "std/result" as result;
-import "std/string" as string;
-import "std/value" { Value };
-import "@src/request.telora" as request;
+import "std/array" as array;
+import "std/regex" as regex;
 
-# 确定性：同一 Request 重复 lowering 必须逐字节相同（sql 与 bindings 均一致）。
-def check_deterministic: Bool = do {
-    let first = query.lower(request.legal_request);
-    let second = query.lower(request.legal_request);
-    if first.sql == second.sql && first.bindings == second.bindings { 'True }
-    else { fail!("determinism violated: repeated lower of the same Request differs", first, second) }
-};
+def inline_dynamic_re = regex.compile(r"2026-04|2026-06|Gold|East China");
+def limit_inline_re = regex.compile(r"LIMIT 10\b");
+def limit_param_re = regex.compile(r"LIMIT \?");
+def order_structure_re = regex.compile(r"ORDER BY .* DESC, .* ASC, .* ASC, .* ASC LIMIT \?");
 
-# 参数化契约：sql 中只有 `?` 占位符，且占位符数量等于 bindings 长度。
-def check_parameterized: Bool = do {
-    let lowered = query.lower(request.legal_request);
-    let placeholders = array.length(string.split(lowered.sql, "?")) - 1;
-    let bound = array.length(lowered.bindings);
-    if placeholders == bound { 'True }
-    else { fail!("parameterization violated: sql placeholder count != bindings length", lowered) }
+def check: Fn(Bool, String) -> Bool = fn(ok, message) {
+    if ok { 'True } else { fail!(`verify failed: \{message}`, message) }
 };
 
 export def output: String = do {
-    let verified = check_deterministic && check_parameterized;
-    let label = if verified { "ok" } else { "failed" };
-    let encoded = codec.encode(Value, query.lower(request.legal_request)) |> result.unwrap;
-    `verify \{label}: \{json.stringify(encoded)}`
+    let first = q.lower(legal_request);
+    let second = q.lower(legal_request);
+
+    # 1) 重复 lowering 逐字节相同（JSON 序列化比较：sql 与 bindings 一并比较）。
+    let json_first = codec.encode(Value, first) |> result.unwrap |> json.stringify;
+    let json_second = codec.encode(Value, second) |> result.unwrap |> json.stringify;
+    let ok_identical = check(json_first == json_second, "repeated lowering is not byte-identical");
+
+    let sql = first.sql;
+    let bindings = first.bindings;
+
+    # 2) SQL 不得内联动态值；LIMIT 必须是占位符。
+    let ok_no_inline = check(!regex.is_match(inline_dynamic_re, sql), "SQL inlines a dynamic filter value");
+    let ok_limit_not_inline = check(!regex.is_match(limit_inline_re, sql), "SQL inlines the limit value");
+    let ok_limit_param = check(regex.is_match(limit_param_re, sql), "SQL is missing a parameterized LIMIT");
+
+    # 3) 排序结构：指标降序 + 三个分组维度升序 + LIMIT 占位符。
+    let ok_order = check(regex.is_match(order_structure_re, sql), "ordering is not measure DESC + three dimension ASC + LIMIT ?");
+
+    # 4) bindings 有序包含月份上下界、客户等级、地区与 Top 10。
+    let ok_count = check(array.length(bindings) == 15, "bindings count is not 15");
+    let ok_month_lo = check(match bindings[4] { 'String(s) => s == "2026-04", _ => 'False }, "bindings[4] is not 2026-04");
+    let ok_month_hi = check(match bindings[7] { 'String(s) => s == "2026-06", _ => 'False }, "bindings[7] is not 2026-06");
+    let ok_tier = check(match bindings[8] { 'String(s) => s == "Gold", _ => 'False }, "bindings[8] is not Gold");
+    let ok_region = check(match bindings[9] { 'String(s) => s == "East China", _ => 'False }, "bindings[9] is not East China");
+    let ok_limit = check(match bindings[14] { 'Int(n) => n == 10, _ => 'False }, "bindings[14] is not top-10 limit 10");
+
+    if ok_identical && ok_no_inline && ok_limit_not_inline && ok_limit_param && ok_order && ok_count && ok_month_lo && ok_month_hi && ok_tier && ok_region && ok_limit {
+        "verify ok: repeated lowering byte-identical; sql has placeholders only; ordered bindings carry month bounds/tier/region/top10; ordering is measure DESC then three dims ASC"
+    } else {
+        fail!("verify incomplete", "unexpected false check without diagnostic")
+    }
 };

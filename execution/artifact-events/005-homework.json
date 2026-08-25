@@ -1,0 +1,9 @@
+{
+  "artifact": "homework",
+  "host_forced": false,
+  "mtime_ns": 1787634849588537334,
+  "number": 5,
+  "published_at": "2026-08-25T13:14:09+08:00",
+  "reason": "start",
+  "schema": "telora.oc-artifact/v1"
+}

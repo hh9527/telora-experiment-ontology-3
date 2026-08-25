@@ -1,1 +1,21 @@
-{}
+{
+  "measures": ["UnitsShipped"],
+  "dimensions": ["ProductCategory"],
+  "filters": [
+    {
+      "dimension": "OrderMonth",
+      "op": "Eq",
+      "value": {"String": "2026-07"}
+    },
+    {
+      "dimension": "OriginRegion",
+      "op": "Eq",
+      "value": {"String": "North"}
+    }
+  ],
+  "ordering": [
+    {"target": {"Measure": "UnitsShipped"}, "direction": "Desc"},
+    {"target": {"Dimension": "ProductCategory"}, "direction": "Asc"}
+  ],
+  "limit": 3
+}

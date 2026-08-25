@@ -1,0 +1,20 @@
+{
+  "artifacts": [
+    "edsl-feedback.a3"
+  ],
+  "artifacts_published": [
+    {
+      "artifact": "edsl-feedback.a3",
+      "mtime_ns": 1787639072383082926
+    }
+  ],
+  "inputs": {
+    "edsl-feedback.a3": 1787639052983469305
+  },
+  "role": "a3",
+  "schema": "telora.oc-task-attempt/v1",
+  "started_at_ns": 1787639053008134350,
+  "status": "submitted",
+  "submitted_at_ns": 1787639072383171338,
+  "task_id": "a3-1787639053008134350"
+}

@@ -1,0 +1,9 @@
+{
+  "artifact": "ent-1-model",
+  "host_forced": false,
+  "mtime_ns": 1787640251751810684,
+  "number": 10,
+  "published_at": "2026-08-25T14:44:11+08:00",
+  "reason": "publish",
+  "schema": "telora.oc-artifact/v1"
+}

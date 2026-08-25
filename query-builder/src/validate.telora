@@ -1,281 +1,280 @@
-# Pure validation for QueryBuilder plans.
-#
-# validate(plan, profile) decides whether a Plan is well-formed and only uses
-# capabilities accepted by the profile. It never uses fail! and never emits a
-# partial Query; it returns a Result with a categorized ValidationIssue.
+# query-builder/src/validate.telora
+# 纯验证能力：判断一个 Plan 是否只使用给定 profile 接受的能力。
+# 发现越界算子、非法结构、无效标识符或未绑定值时使用 fail!，不发布部分 Query。
+# 失败消息使用前缀区分类别：profile: / structure:。
+
 import "std/array" as array;
-import "@src/types.telora" {
-    Plan, PlanProfile, ValidationIssue, Ident, ColumnRef, Expr, AggCall,
-    ScalarCall, Join, is_sql_identifier, max_expr_depth,
-};
-import "@src/profile.telora" {
-    join_kind_allowed, scalar_function_allowed, aggregate_function_allowed,
-};
+import "std/regex" as regex;
+import "@src/types.telora" as types;
 
-# First failed check message, or 'None when every check passed. Checks are
-# evaluated left to right; the first failure wins, so results are
-# deterministic.
-def first_failure: Fn(Array(Tuple([Bool, String]))) -> Option(String) = fn(checks) {
-    let failures = array.fold(checks, [], fn(acc, check) {
-        if check.0 { acc } else { array.push(acc, check.1) }
-    });
-    array.get(failures, 0)
+# SQL 标识符词法规则：字母或下划线开头，后续为字母、数字或下划线。
+def sql_identifier = regex.compile(r"^[A-Za-z_][A-Za-z0-9_]*$");
+
+def contains: for(A) Fn(Array(A), A) -> Bool = fn(items, target) {
+    array.any(items, fn(item) { item == target })
 };
 
-# --- Expression traversal -----------------------------------------------------
+def push_distinct: for(A) Fn(Array(A), A) -> Array(A) = fn(items, item) {
+    if contains(items, item) { items }
+    else { array.push(items, item) }
+};
 
-def expr_column_refs: Fn(Expr) -> Array(ColumnRef) = fn(expr) {
+# --- 结构检查：无效标识符 / 非法结构 ---
+
+def check_identifier: Fn(String) -> Bool = fn(text) {
+    if regex.is_match(sql_identifier, text) { 'True }
+    else { fail!("structure: invalid SQL identifier", text) }
+};
+
+def check_table_source: Fn(types.TableSource) -> Bool = fn(t) {
+    let _a = check_identifier(t.name);
+    let _b = check_identifier(t.alias);
+    'True
+};
+
+def check_column_ref: Fn(types.ColumnRef, Array(String)) -> Bool = fn(ref, aliases) {
+    let _a = check_identifier(ref.alias);
+    let _b = check_identifier(ref.column);
+    if contains(aliases, ref.alias) { 'True }
+    else { fail!("structure: column references unknown alias", ref) }
+};
+
+def check_value_expr: Fn(types.ValueExpr, Array(String)) -> Bool = fn(expr, aliases) {
     match expr {
-        'Column(ref) => [ref],
-        'Literal(_) => [],
-        'ScalarCall(call) => array.concat(array.map(call.args, expr_column_refs)),
-        'AggCall(call) => match call.arg {
-            'None => [],
-            'Some(arg) => expr_column_refs(arg),
-        },
-    }
-};
-
-def expr_agg_calls: Fn(Expr) -> Array(AggCall) = fn(expr) {
-    match expr {
-        'Column(_) => [],
-        'Literal(_) => [],
-        'ScalarCall(call) => array.concat(array.map(call.args, expr_agg_calls)),
-        'AggCall(call) => {
-            let child_calls = match call.arg {
-                'None => [],
-                'Some(arg) => expr_agg_calls(arg),
+        'Column(ref) => check_column_ref(ref, aliases),
+        'Value(_) => 'True,
+        'Scalar(call) => {
+            let n = array.length(call.args);
+            let arity_ok = match call.func {
+                'Substr => n == 2 || n == 3,
+                _ => n == 1,
             };
-            array.push(child_calls, call)
+            if arity_ok && array.all(call.args, fn(arg) { check_value_expr(arg, aliases) }) { 'True }
+            else { fail!("structure: scalar call has invalid arity", call) }
         },
     }
 };
 
-def expr_scalar_calls: Fn(Expr) -> Array(ScalarCall) = fn(expr) {
+def check_bool_expr: Fn(types.BoolExpr, Array(String)) -> Bool = fn(expr, aliases) {
     match expr {
-        'Column(_) => [],
-        'Literal(_) => [],
-        'ScalarCall(call) => {
-            let child_calls = array.concat(array.map(call.args, expr_scalar_calls));
-            array.push(child_calls, call)
+        'Compare(cmp) => {
+            let _a = check_value_expr(cmp.left, aliases);
+            let _b = check_value_expr(cmp.right, aliases);
+            'True
         },
-        'AggCall(call) => match call.arg {
-            'None => [],
-            'Some(arg) => expr_scalar_calls(arg),
+        'And(items) => {
+            if array.length(items) >= 2 && array.all(items, fn(i) { check_bool_expr(i, aliases) }) { 'True }
+            else { fail!("structure: AND requires at least two operands", items) }
         },
+        'Or(items) => {
+            if array.length(items) >= 2 && array.all(items, fn(i) { check_bool_expr(i, aliases) }) { 'True }
+            else { fail!("structure: OR requires at least two operands", items) }
+        },
+        'Not(inner) => check_bool_expr(inner, aliases),
     }
 };
 
-def expr_depth: Fn(Expr) -> Int = fn(expr) {
+def check_select_expr: Fn(types.SelectExpr, Array(String)) -> Bool = fn(expr, aliases) {
     match expr {
-        'Column(_) => 1,
-        'Literal(_) => 1,
-        'ScalarCall(call) => 1 + max_exprs_depth(call.args),
-        'AggCall(call) => match call.arg {
-            'None => 1,
-            'Some(arg) => 1 + expr_depth(arg),
+        'Value(ve) => check_value_expr(ve, aliases),
+        'Agg(call) => {
+            let _a = check_value_expr(call.arg, aliases);
+            'True
         },
     }
 };
 
-def max_exprs_depth: Fn(Array(Expr)) -> Int = fn(exprs) {
-    let depths = array.map(exprs, expr_depth);
-    array.fold(depths, 0, fn(acc, depth) {
-        if depth > acc { depth } else { acc }
+def check_join: Fn(types.Join, Array(String)) -> Bool = fn(j, aliases) {
+    let _a = check_table_source(j.table);
+    let _b = array.all(j.on, fn(c) {
+        let _l = check_column_ref(c.left, aliases);
+        let _r = check_column_ref(c.right, aliases);
+        'True
+    });
+    'True
+};
+
+def has_duplicates: Fn(Array(String)) -> Bool = fn(items) {
+    let pairs = array.enumerate(items);
+    array.any(pairs, fn(p1) {
+        array.any(pairs, fn(p2) {
+            p2.0 > p1.0 && p2.1 == p1.1
+        })
     })
 };
 
-# Every expression anywhere in the plan: projections, filter, GROUP BY,
-# ORDER BY. Join conditions are column pairs and carry no expressions.
-def plan_exprs: Fn(Plan) -> Array(Expr) = fn(plan) {
-    let projection_exprs = array.map(plan.projections, fn(proj) { proj.expr });
-    let filter_exprs = match plan.filter {
-        'Some(expr) => [expr],
-        'None => [],
-    };
-    let order_exprs = array.map(plan.ordering, fn(item) { item.expr });
-    array.concat([projection_exprs, filter_exprs, plan.group_by, order_exprs])
+def plan_aliases: Fn(types.Plan) -> Array(String) = fn(plan) {
+    array.fold(plan.joins, [plan.source.alias], fn(acc, j) { array.push(acc, j.table.alias) })
 };
 
-def plan_column_refs: Fn(Plan) -> Array(ColumnRef) = fn(plan) {
-    let expr_refs = array.concat(array.map(plan_exprs(plan), expr_column_refs));
-    let join_refs = array.concat(array.map(plan.joins, fn(join) {
-        array.concat(array.map(join.on, fn(condition) { [condition.left, condition.right] }))
-    }));
-    array.concat([expr_refs, join_refs])
-};
-
-def plan_agg_calls: Fn(Plan) -> Array(AggCall) = fn(plan) {
-    array.concat(array.map(plan_exprs(plan), expr_agg_calls))
-};
-
-def plan_scalar_calls: Fn(Plan) -> Array(ScalarCall) = fn(plan) {
-    array.concat(array.map(plan_exprs(plan), expr_scalar_calls))
-};
-
-# --- Identifier checks ----------------------------------------------------------
-
-def column_identifiers_valid: Fn(ColumnRef) -> Bool = fn(ref) {
-    is_sql_identifier(ref.source.text) && is_sql_identifier(ref.column.text)
-};
-
-def check_identifiers: Fn(Plan) -> Result(Plan, ValidationIssue) = fn(plan) {
-    let checks: Array(Tuple([Bool, String])) = [
-        (is_sql_identifier(plan.source.name.text),
-         `source table name "\{plan.source.name.text}" is not a valid SQL identifier`),
-        (is_sql_identifier(plan.source.alias.text),
-         `source alias "\{plan.source.alias.text}" is not a valid SQL identifier`),
-        (array.all(plan.projections, fn(proj) { is_sql_identifier(proj.alias.text) }),
-         "a projection alias is not a valid SQL identifier"),
-        (array.all(plan_column_refs(plan), column_identifiers_valid),
-         "a column reference contains an invalid SQL identifier"),
-        (array.all(plan.joins, fn(join) {
-            is_sql_identifier(join.right.name.text) && is_sql_identifier(join.right.alias.text)
-        }),
-         "a join source contains an invalid SQL identifier"),
-    ];
-    match first_failure(checks) {
-        'Some(message) => 'Err('Identifier(message)),
-        'None => 'Ok(plan),
-    }
-};
-
-# --- Structure checks -------------------------------------------------------------
-
-def limit_valid: Fn(Option(Int)) -> Bool = fn(limit) {
-    match limit {
-        'Some(n) => n >= 0,
+# 结构校验：标识符、已知别名、重复别名、标量 arity、AND/OR 元素数、limit 非负。
+# 任何违规都以 structure: 失败，不产生部分结果。
+def check_structure: Fn(types.Plan) -> Bool = fn(plan) {
+    let _a = check_table_source(plan.source);
+    let aliases = plan_aliases(plan);
+    let _b = if has_duplicates(aliases) { fail!("structure: duplicate table alias", aliases) } else { 'True };
+    let _c = array.all(plan.projection, fn(item) { check_select_expr(item.expr, aliases) });
+    let _d = match plan.filter {
+        'Some(f) => check_bool_expr(f, aliases),
         'None => 'True,
-    }
+    };
+    let _e = array.all(plan.group_by, fn(e) { check_value_expr(e, aliases) });
+    let _f = array.all(plan.order_by, fn(o) { check_select_expr(o.expr, aliases) });
+    let _g = array.all(plan.joins, fn(j) { check_join(j, aliases) });
+    let _h = match plan.limit {
+        'Some(n) => if n > 0 { 'True } else { fail!("structure: limit must be a positive integer", n) },
+        'None => 'True,
+    };
+    'True
 };
 
-def exprs_within_depth: Fn(Plan) -> Bool = fn(plan) {
-    array.all(plan_exprs(plan), fn(expr) { expr_depth(expr) <= max_expr_depth })
+# --- 算子使用摘要 ---
+
+def collect_join_kinds: Fn(Array(types.Join)) -> Array(types.JoinKind) = fn(joins) {
+    array.fold(joins, [].ty!(Array(types.JoinKind)), fn(acc, j) { push_distinct(acc, j.kind) })
 };
 
-def agg_call_valid: Fn(AggCall) -> Bool = fn(call) {
-    match call.arg {
-        'None => call.function == 'Count && !call.distinct,
-        'Some(_) => 'True,
-    }
-};
-
-def scalar_arity_valid: Fn(ScalarCall) -> Bool = fn(call) {
-    let n = array.length(call.args);
-    match call.function {
-        'Abs => n == 1,
-        'Round => n == 1 || n == 2,
-        'Floor => n == 1,
-        'Ceil => n == 1,
-        'Lower => n == 1,
-        'Upper => n == 1,
-        'Length => n == 1,
-        'Trim => n == 1,
-        'Substr => n == 2 || n == 3,
-        'Coalesce => n >= 1,
-        'Eq => n == 2,
-        'Ne => n == 2,
-        'Lt => n == 2,
-        'Le => n == 2,
-        'Gt => n == 2,
-        'Ge => n == 2,
-        'And => n == 2,
-        'Or => n == 2,
-        'Not => n == 1,
-    }
-};
-
-# Join aliases must be unique and must not collide with the base source alias.
-def join_aliases_unique: Fn(Plan) -> Bool = fn(plan) {
-    let aliases = array.map(plan.joins, fn(join) { join.right.alias });
-    let distinct = array.fold(aliases, [], fn(acc, alias) {
-        if array.any(acc, fn(existing) { existing == alias }) {
-            acc
-        } else {
-            array.push(acc, alias)
+def collect_aggregate_functions: Fn(Array(types.SelectExpr)) -> Array(types.AggregateFunc) = fn(exprs) {
+    array.fold(exprs, [].ty!(Array(types.AggregateFunc)), fn(acc, expr) {
+        match expr {
+            'Agg(call) => push_distinct(acc, call.func),
+            _ => acc,
         }
-    });
-    array.length(distinct) == array.length(aliases)
-        && !array.any(aliases, fn(alias) { alias == plan.source.alias })
-};
-
-# Every column reference must point at the base source alias or a join alias.
-def column_sources_known: Fn(Plan) -> Bool = fn(plan) {
-    let aliases = array.fold(plan.joins, [plan.source.alias], fn(acc, join) {
-        array.push(acc, join.right.alias)
-    });
-    array.all(plan_column_refs(plan), fn(ref) {
-        array.any(aliases, fn(alias) { alias == ref.source })
     })
 };
 
-def check_structure: Fn(Plan) -> Result(Plan, ValidationIssue) = fn(plan) {
-    let checks: Array(Tuple([Bool, String])) = [
-        (array.length(plan.projections) > 0, "plan must have at least one projection"),
-        (limit_valid(plan.limit), "limit must be a non-negative integer"),
-        (exprs_within_depth(plan),
-         `an expression exceeds the supported depth limit of \{max_expr_depth}`),
-        (array.all(plan_agg_calls(plan), agg_call_valid),
-         "an aggregate call is structurally invalid (only COUNT(*) may omit its argument and DISTINCT requires an argument)"),
-        (array.all(plan_scalar_calls(plan), scalar_arity_valid),
-         "a scalar call has invalid arity"),
-        (join_aliases_unique(plan),
-         "join aliases must be unique and distinct from the base source alias"),
-        (column_sources_known(plan),
-         "a column reference uses an unknown source alias"),
-    ];
-    match first_failure(checks) {
-        'Some(message) => 'Err('Structure(message)),
-        'None => 'Ok(plan),
-    }
+def select_exprs_from_plan: Fn(types.Plan) -> Array(types.SelectExpr) = fn(plan) {
+    let from_projection = array.map(plan.projection, fn(item) { item.expr });
+    let from_order = array.map(plan.order_by, fn(o) { o.expr });
+    array.concat([from_projection, from_order])
 };
 
-# --- Profile checks ----------------------------------------------------------------
-
-def check_profile: Fn(Plan, PlanProfile) -> Result(Plan, ValidationIssue) = fn(plan, profile) {
-    let checks: Array(Tuple([Bool, String])) = [
-        (array.length(plan.joins) == 0 || profile.allow_joins,
-         "joins are not allowed by profile"),
-        (array.all(plan.joins, fn(join) { join_kind_allowed(profile.join_kinds, join.kind) }),
-         "a join kind is not allowed by profile"),
-        (match plan.filter {
-            'None => 'True,
-            'Some(_) => profile.allow_filter,
-        }, "filter is not allowed by profile"),
-        (array.length(plan.group_by) == 0 || profile.allow_group_by,
-         "grouping is not allowed by profile"),
-        (array.length(plan.ordering) == 0 || profile.allow_order_by,
-         "ordering is not allowed by profile"),
-        (match plan.limit {
-            'None => 'True,
-            'Some(_) => profile.allow_limit,
-        }, "limit is not allowed by profile"),
-        (array.all(plan_agg_calls(plan), fn(call) { !call.distinct || profile.allow_distinct }),
-         "DISTINCT aggregates are not allowed by profile"),
-        (array.all(plan_scalar_calls(plan), fn(call) {
-            scalar_function_allowed(profile.scalar_functions, call.function)
-        }), "a scalar function is not allowed by profile"),
-        (array.all(plan_agg_calls(plan), fn(call) {
-            aggregate_function_allowed(profile.aggregate_functions, call.function)
-        }), "an aggregate function is not allowed by profile"),
-    ];
-    match first_failure(checks) {
-        'Some(message) => 'Err('Profile(message)),
-        'None => 'Ok(plan),
-    }
-};
-
-# --- Public entry point -------------------------------------------------------------
-
-# Pure validation. Returns 'Ok(plan) when the plan is well formed and only
-# uses capabilities accepted by the profile; otherwise 'Err with a
-# categorized issue. No fail!, no partial Query.
-export def validate: Fn(Plan, PlanProfile) -> Result(Plan, ValidationIssue) = fn(plan, profile) {
-    match check_identifiers(plan) {
-        'Err(issue) => 'Err(issue),
-        'Ok(_) => match check_structure(plan) {
-            'Err(issue) => 'Err(issue),
-            'Ok(_) => check_profile(plan, profile),
+def collect_scalars_from_value_expr: Fn(types.ValueExpr, Array(types.ScalarFunc)) -> Array(types.ScalarFunc) = fn(expr, acc) {
+    match expr {
+        'Scalar(call) => {
+            let acc2 = push_distinct(acc, call.func);
+            array.fold(call.args, acc2, fn(a, arg) { collect_scalars_from_value_expr(arg, a) })
         },
+        _ => acc,
     }
 };
+
+def collect_scalars_from_bool_expr: Fn(types.BoolExpr, Array(types.ScalarFunc)) -> Array(types.ScalarFunc) = fn(expr, acc) {
+    match expr {
+        'Compare(cmp) => {
+            let a1 = collect_scalars_from_value_expr(cmp.left, acc);
+            collect_scalars_from_value_expr(cmp.right, a1)
+        },
+        'And(items) => array.fold(items, acc, fn(a, i) { collect_scalars_from_bool_expr(i, a) }),
+        'Or(items) => array.fold(items, acc, fn(a, i) { collect_scalars_from_bool_expr(i, a) }),
+        'Not(inner) => collect_scalars_from_bool_expr(inner, acc),
+    }
+};
+
+def collect_scalars_from_select_expr: Fn(types.SelectExpr, Array(types.ScalarFunc)) -> Array(types.ScalarFunc) = fn(expr, acc) {
+    match expr {
+        'Value(ve) => collect_scalars_from_value_expr(ve, acc),
+        'Agg(call) => collect_scalars_from_value_expr(call.arg, acc),
+    }
+};
+
+def plan_scalar_functions: Fn(types.Plan) -> Array(types.ScalarFunc) = fn(plan) {
+    let from_projection = array.fold(plan.projection, [].ty!(Array(types.ScalarFunc)), fn(acc, item) {
+        collect_scalars_from_select_expr(item.expr, acc)
+    });
+    let from_filter = match plan.filter {
+        'Some(f) => collect_scalars_from_bool_expr(f, from_projection),
+        'None => from_projection,
+    };
+    let from_group = array.fold(plan.group_by, from_filter, fn(acc, e) { collect_scalars_from_value_expr(e, acc) });
+    array.fold(plan.order_by, from_group, fn(acc, o) { collect_scalars_from_select_expr(o.expr, acc) })
+};
+
+# operators(plan)：Plan 使用的算子与细化能力摘要。纯函数，不失败。
+# 聚合、distinct 与 scalar 能力同时覆盖投影与排序表达式（order_by 可排序聚合结果）。
+def operators: Fn(types.Plan) -> types.OperatorUse = fn(plan) {
+    let all_select = select_exprs_from_plan(plan);
+    {
+        uses_filter: match plan.filter { 'Some(_) => 'True, 'None => 'False },
+        uses_join: array.length(plan.joins) > 0,
+        join_kinds: collect_join_kinds(plan.joins),
+        uses_aggregation: array.any(all_select, fn(e) {
+            match e { 'Agg(_) => 'True, _ => 'False }
+        }),
+        aggregate_functions: collect_aggregate_functions(all_select),
+        uses_distinct: array.any(all_select, fn(e) {
+            match e { 'Agg(call) => call.distinct, _ => 'False }
+        }),
+        uses_group_by: array.length(plan.group_by) > 0,
+        uses_order_by: array.length(plan.order_by) > 0,
+        uses_limit: match plan.limit { 'Some(_) => 'True, 'None => 'False },
+        scalar_functions: plan_scalar_functions(plan),
+    }
+};
+
+# --- Profile 检查 ---
+
+# profile_accepts：纯 Bool 谓词，判断 OperatorUse 是否落在 profile 接受的能力内。
+def profile_accepts: Fn(types.PlanProfile, types.OperatorUse) -> Bool = fn(profile, use) {
+    let join_gate = if use.uses_join { profile.allow_join } else { 'True };
+    let agg_gate = if use.uses_aggregation { profile.allow_aggregation } else { 'True };
+    let filter_ok = if use.uses_filter { profile.allow_filter } else { 'True };
+    let group_ok = if use.uses_group_by { profile.allow_group_by } else { 'True };
+    let order_ok = if use.uses_order_by { profile.allow_order_by } else { 'True };
+    let limit_ok = if use.uses_limit { profile.allow_limit } else { 'True };
+    let distinct_ok = if use.uses_distinct { profile.allow_distinct } else { 'True };
+    let joins_ok = if use.uses_join {
+        array.all(use.join_kinds, fn(k) { contains(profile.join_kinds, k) })
+    } else { 'True };
+    let aggs_ok = if use.uses_aggregation {
+        array.all(use.aggregate_functions, fn(f) { contains(profile.aggregate_functions, f) })
+    } else { 'True };
+    let scalars_ok = array.all(use.scalar_functions, fn(f) { contains(profile.scalar_functions, f) });
+    join_gate && agg_gate && filter_ok && group_ok && order_ok && limit_ok && distinct_ok && joins_ok && aggs_ok && scalars_ok
+};
+
+# check_profile：以 profile: 前缀的失败报告具体越界项。
+def check_profile: Fn(types.PlanProfile, types.OperatorUse) -> Bool = fn(profile, use) {
+    let _c1 = if use.uses_filter && !profile.allow_filter { fail!("profile: filter not allowed", profile, use) } else { 'True };
+    let _c2 = if use.uses_join && !profile.allow_join { fail!("profile: join not allowed", profile, use) } else { 'True };
+    let _c3 = if use.uses_join && !array.all(use.join_kinds, fn(k) { contains(profile.join_kinds, k) }) { fail!("profile: join kind not allowed", profile, use) } else { 'True };
+    let _c4 = if use.uses_aggregation && !profile.allow_aggregation { fail!("profile: aggregation not allowed", profile, use) } else { 'True };
+    let _c5 = if use.uses_aggregation && !array.all(use.aggregate_functions, fn(f) { contains(profile.aggregate_functions, f) }) { fail!("profile: aggregate function not allowed", profile, use) } else { 'True };
+    let _c6 = if use.uses_distinct && !profile.allow_distinct { fail!("profile: distinct aggregate not allowed", profile, use) } else { 'True };
+    let _c7 = if use.uses_group_by && !profile.allow_group_by { fail!("profile: group by not allowed", profile, use) } else { 'True };
+    let _c8 = if use.uses_order_by && !profile.allow_order_by { fail!("profile: order by not allowed", profile, use) } else { 'True };
+    let _c9 = if use.uses_limit && !profile.allow_limit { fail!("profile: limit not allowed", profile, use) } else { 'True };
+    let _c10 = if !array.all(use.scalar_functions, fn(f) { contains(profile.scalar_functions, f) }) { fail!("profile: scalar function not allowed", profile, use) } else { 'True };
+    'True
+};
+
+# 全部能力 profile：接受所有标准算子与全部细化能力。
+def full_profile: Fn() -> types.PlanProfile = fn() {
+    {
+        allow_filter: 'True,
+        allow_join: 'True,
+        join_kinds: ['Inner, 'Left],
+        allow_aggregation: 'True,
+        aggregate_functions: ['Count, 'Sum, 'Avg, 'Min, 'Max],
+        allow_distinct: 'True,
+        allow_group_by: 'True,
+        allow_order_by: 'True,
+        allow_limit: 'True,
+        scalar_functions: ['Substr, 'Length, 'Upper, 'Lower, 'Abs],
+    }
+};
+
+# plan_within_profile：纯 Bool 谓词，判断整个 Plan 是否被 profile 接受。
+def plan_within_profile: Fn(types.PlanProfile, types.Plan) -> Bool = fn(profile, plan) {
+    profile_accepts(profile, operators(plan))
+};
+
+# validate：纯验证。结构/标识符违规或 profile 越界时 fail!，否则原样返回 Plan。
+def validate: Fn(types.PlanProfile, types.Plan) -> types.Plan = fn(profile, plan) {
+    let _s = check_structure(plan);
+    let use = operators(plan);
+    let _p = check_profile(profile, use);
+    plan
+};
+
+export { check_structure, operators, profile_accepts, plan_within_profile, validate, full_profile };

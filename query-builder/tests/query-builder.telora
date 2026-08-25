@@ -1,429 +1,338 @@
-# Executable contract checks for the QueryBuilder public API.
-#
-# Every export below is a check that must evaluate without error. Positive
-# checks use transform_sqlite/validate; negative checks use validate (which
-# returns Result) so failures can be asserted instead of failing the module.
+# query-builder/tests/query-builder.telora
+# 公共类型与模块契约检查。通过 @src/lib.telora 导入公共 API（外部依赖者通过
+# manifest 依赖名导入同一模块）。每个 export 是独立检查根，便于 best-effort 诊断。
+# 本模块只断言成功路径与纯 Bool 谓词；失败路径由 @bin/invalid.telora 演示。
+
 import "std/array" as array;
 import "std/string" as string;
-import "@src/lib.telora" {
-    Plan, PlanProfile, Val, ValidationIssue, ScalarFunction,
-    standard_profile, select_profile, read_profile,
-    with_join_kinds, with_scalar_functions,
-    source, col_ref, col_expr, lit, scalar_call, agg_call, ident,
-    transform_sqlite, validate,
+import "@src/lib.telora" as qb;
+
+# --- 辅助 ---
+
+def val_text: Fn(qb.Val) -> String = fn(value) {
+    match value {
+        'String(text) => `"\{text}"`,
+        'Int(n) => `\{n}`,
+        'Float(f) => `\{f}`,
+        'Bool(b) => if b { "true" } else { "false" },
+    }
 };
 
-# --- Plans under test ---------------------------------------------------------
+def bindings_text: Fn(Array(qb.Val)) -> String = fn(values) {
+    string.join(array.map(values, val_text), ", ")
+};
 
-def demo_plan: Fn() -> Plan = fn() {
+def placeholder_count: Fn(String) -> Int = fn(sql) {
+    array.length(string.split(sql, "?")) - 1
+};
+
+# --- 被测 Plan ---
+
+def build_demo_plan: Fn() -> qb.Plan = fn() {
     {
-        revision: "v3",
-        source: source("orders", "o"),
-        projections: [
-            {expr: col_expr("c", "country"), alias: ident("country")},
-            {expr: agg_call('Count, 'None, 'False), alias: ident("order_count")},
-            {expr: agg_call('Sum, 'Some(col_expr("o", "total")), 'False), alias: ident("total_revenue")},
-        ],
-        filter: 'Some(scalar_call('Gt, [col_expr("o", "total"), lit('Int(50))])),
+        revision: "demo-orders-1",
+        source: {name: "orders", alias: "o"},
         joins: [
-            {kind: 'Inner, right: source("customers", "c"), on: [
-                {left: col_ref("o", "customer_id"), right: col_ref("c", "id")},
-            ]},
+            {
+                kind: 'Left,
+                table: {name: "customers", alias: "c"},
+                on: [{left: {alias: "o", column: "customer_id"}, right: {alias: "c", column: "id"}}],
+            },
         ],
-        group_by: [col_expr("o", "customer_id"), col_expr("c", "country")],
-        ordering: [
-            {expr: agg_call('Sum, 'Some(col_expr("o", "total")), 'False), direction: 'Desc},
+        projection: [
+            {expr: 'Value('Column({alias: "o", column: "id"})), alias: "order_id"},
+            {expr: 'Value('Scalar({func: 'Substr, args: ['Column({alias: "c", column: "name"}), 'Value('Int(1)), 'Value('Int(3))]})), alias: "name_prefix"},
+            {expr: 'Agg({func: 'Count, arg: 'Column({alias: "o", column: "id"}), distinct: 'True}), alias: "order_count"},
+        ],
+        filter: 'Some('Compare({op: 'Gt, left: 'Column({alias: "o", column: "total"}), right: 'Value('Int(100))})),
+        group_by: ['Column({alias: "o", column: "customer_id"})],
+        order_by: [
+            {expr: 'Agg({func: 'Count, arg: 'Column({alias: "o", column: "id"}), distinct: 'True}), dir: 'Desc},
+            {expr: 'Value('Column({alias: "c", column: "name"})), dir: 'Asc},
+        ],
+        limit: 'Some(25),
+    }
+};
+
+def build_simple_plan: Fn() -> qb.Plan = fn() {
+    {
+        revision: "simple-1",
+        source: {name: "orders", alias: "o"},
+        joins: [],
+        projection: [
+            {expr: 'Value('Column({alias: "o", column: "id"})), alias: "id"},
+            {expr: 'Value('Value('Int(7))), alias: "seven"},
+        ],
+        filter: 'None,
+        group_by: [],
+        order_by: [],
+        limit: 'None,
+    }
+};
+
+# 聚合只出现在排序表达式中的 Plan（Top N：ORDER BY count(...) DESC, dimension ASC）。
+def build_order_agg_plan: Fn() -> qb.Plan = fn() {
+    {
+        revision: "order-agg-1",
+        source: {name: "orders", alias: "o"},
+        joins: [],
+        projection: [
+            {expr: 'Value('Column({alias: "o", column: "customer_id"})), alias: "customer_id"},
+        ],
+        filter: 'None,
+        group_by: ['Column({alias: "o", column: "customer_id"})],
+        order_by: [
+            {expr: 'Agg({func: 'Count, arg: 'Column({alias: "o", column: "id"}), distinct: 'True}), dir: 'Desc},
+            {expr: 'Value('Column({alias: "o", column: "customer_id"})), dir: 'Asc},
         ],
         limit: 'Some(10),
     }
 };
 
-def simple_plan: Fn() -> Plan = fn() {
+# scalar 只出现在排序表达式中的 Plan。
+def build_order_scalar_plan: Fn() -> qb.Plan = fn() {
     {
-        revision: "v1",
-        source: source("orders", "o"),
-        projections: [{expr: col_expr("o", "id"), alias: ident("id")}],
-        filter: 'Some(scalar_call('Gt, [col_expr("o", "total"), lit('Int(0))])),
+        revision: "order-scalar-1",
+        source: {name: "customers", alias: "c"},
         joins: [],
-        group_by: [],
-        ordering: [],
-        limit: 'None,
-    }
-};
-
-def left_join_plan: Fn() -> Plan = fn() {
-    {
-        revision: "v1",
-        source: source("orders", "o"),
-        projections: [{expr: col_expr("c", "id"), alias: ident("customer_id")}],
-        filter: 'None,
-        joins: [
-            {kind: 'Left, right: source("customers", "c"), on: [
-                {left: col_ref("o", "customer_id"), right: col_ref("c", "id")},
-            ]},
-        ],
-        group_by: [],
-        ordering: [],
-        limit: 'None,
-    }
-};
-
-# COUNT(DISTINCT *) is structurally invalid.
-def bad_distinct_plan: Fn() -> Plan = fn() {
-    {
-        revision: "v1",
-        source: source("orders", "o"),
-        projections: [{expr: agg_call('Count, 'None, 'True), alias: ident("n")}],
-        filter: 'None,
-        joins: [],
-        group_by: [],
-        ordering: [],
-        limit: 'None,
-    }
-};
-
-# NOT with zero arguments has invalid arity.
-def bad_arity_plan: Fn() -> Plan = fn() {
-    {
-        revision: "v1",
-        source: source("orders", "o"),
-        projections: [{expr: scalar_call('Not, []), alias: ident("n")}],
-        filter: 'None,
-        joins: [],
-        group_by: [],
-        ordering: [],
-        limit: 'None,
-    }
-};
-
-def negative_limit_plan: Fn() -> Plan = fn() {
-    {
-        revision: "v1",
-        source: source("orders", "o"),
-        projections: [{expr: col_expr("o", "id"), alias: ident("id")}],
-        filter: 'None,
-        joins: [],
-        group_by: [],
-        ordering: [],
-        limit: 'Some(-1),
-    }
-};
-
-# Bad source alias built by bypassing the safe constructors on purpose.
-def bad_ident_plan: Fn() -> Plan = fn() {
-    {
-        revision: "v1",
-        source: {name: {text: "orders"}, alias: {text: "bad name"}},
-        projections: [
-            {expr: 'Column({source: {text: "bad name"}, column: {text: "id"}}), alias: {text: "id"}},
+        projection: [
+            {expr: 'Value('Column({alias: "c", column: "id"})), alias: "id"},
         ],
         filter: 'None,
-        joins: [],
         group_by: [],
-        ordering: [],
-        limit: 'None,
-    }
-};
-
-def unknown_source_plan: Fn() -> Plan = fn() {
-    {
-        revision: "v1",
-        source: source("orders", "o"),
-        projections: [{expr: col_expr("ghost", "id"), alias: ident("id")}],
-        filter: 'None,
-        joins: [],
-        group_by: [],
-        ordering: [],
-        limit: 'None,
-    }
-};
-
-def empty_projection_plan: Fn() -> Plan = fn() {
-    {
-        revision: "v1",
-        source: source("orders", "o"),
-        projections: [],
-        filter: 'None,
-        joins: [],
-        group_by: [],
-        ordering: [],
-        limit: 'None,
-    }
-};
-
-def expected_demo_sql =
-    "SELECT c.country AS country, count(*) AS order_count, sum(o.total) AS total_revenue FROM orders AS o INNER JOIN customers AS c ON o.customer_id = c.id WHERE (o.total > ?) GROUP BY o.customer_id, c.country ORDER BY sum(o.total) DESC LIMIT ?";
-
-def expected_demo_bindings: Array(Val) = ['Int(50), 'Int(10)];
-
-# --- Assertion helpers -------------------------------------------------------------
-
-def is_ok: Fn(Result(Plan, ValidationIssue)) -> Bool = fn(result) {
-    match result {
-        'Ok(_) => 'True,
-        'Err(_) => 'False,
-    }
-};
-
-def is_err: Fn(Result(Plan, ValidationIssue)) -> Bool = fn(result) {
-    match result {
-        'Ok(_) => 'False,
-        'Err(_) => 'True,
-    }
-};
-
-def expect_ok: Fn(String, Result(Plan, ValidationIssue)) -> String = fn(label, result) {
-    if is_ok(result) { `\{label}: ok` } else { fail!(`\{label}: expected Ok`, result) }
-};
-
-def expect_profile_err: Fn(String, Result(Plan, ValidationIssue)) -> String = fn(label, result) {
-    match result {
-        'Err('Profile(_)) => `\{label}: ok`,
-        'Err(issue) => fail!(`\{label}: expected Profile issue`, issue),
-        'Ok(_) => fail!(`\{label}: expected Err`),
-    }
-};
-
-def expect_structure_err: Fn(String, Result(Plan, ValidationIssue)) -> String = fn(label, result) {
-    match result {
-        'Err('Structure(_)) => `\{label}: ok`,
-        'Err(issue) => fail!(`\{label}: expected Structure issue`, issue),
-        'Ok(_) => fail!(`\{label}: expected Err`),
-    }
-};
-
-def expect_identifier_err: Fn(String, Result(Plan, ValidationIssue)) -> String = fn(label, result) {
-    match result {
-        'Err('Identifier(_)) => `\{label}: ok`,
-        'Err(issue) => fail!(`\{label}: expected Identifier issue`, issue),
-        'Ok(_) => fail!(`\{label}: expected Err`),
-    }
-};
-
-# --- Checks ------------------------------------------------------------------------
-
-export def test_validate_demo_ok = expect_ok("validate_demo_ok", validate(demo_plan(), standard_profile));
-
-export def test_transform_demo_sql = do {
-    let query = transform_sqlite(demo_plan(), standard_profile);
-    if query.sql == expected_demo_sql {
-        "transform_demo_sql: ok"
-    } else {
-        fail!("transform_demo_sql: sql mismatch", query.sql, expected_demo_sql)
-    }
-};
-
-export def test_transform_demo_bindings = do {
-    let query = transform_sqlite(demo_plan(), standard_profile);
-    if query.bindings == expected_demo_bindings {
-        "transform_demo_bindings: ok"
-    } else {
-        fail!("transform_demo_bindings: bindings mismatch", query.bindings)
-    }
-};
-
-export def test_transform_deterministic = do {
-    let first = transform_sqlite(demo_plan(), standard_profile);
-    let second = transform_sqlite(demo_plan(), standard_profile);
-    if first.sql == second.sql && first.bindings == second.bindings {
-        "transform_deterministic: ok"
-    } else {
-        fail!("transform_deterministic: non-deterministic output", first, second)
-    }
-};
-
-export def test_bindings_are_typed_values = do {
-    let query = transform_sqlite(simple_plan(), select_profile);
-    if array.length(query.bindings) == 1 {
-        match query.bindings[0] {
-            'Int(_) => "bindings_are_typed_values: ok",
-            _ => fail!("bindings_are_typed_values: unexpected binding", query.bindings),
-        }
-    } else {
-        fail!("bindings_are_typed_values: unexpected bindings", query.bindings)
-    }
-};
-
-export def test_placeholder_count_matches_bindings = do {
-    let query = transform_sqlite(simple_plan(), select_profile);
-    let count = array.length(query.bindings);
-    let expected = array.length(string.split(query.sql, "?"));
-    if count + 1 == expected {
-        "placeholder_count_matches_bindings: ok"
-    } else {
-        fail!("placeholder_count_matches_bindings: mismatch", query.sql, query.bindings)
-    }
-};
-
-export def test_select_profile_accepts_simple = expect_ok("select_profile_accepts_simple", validate(simple_plan(), select_profile));
-
-export def test_select_profile_rejects_join = expect_profile_err("select_profile_rejects_join", validate(demo_plan(), select_profile));
-
-export def test_read_profile_rejects_aggregate = expect_profile_err("read_profile_rejects_aggregate", validate(demo_plan(), read_profile));
-
-export def test_inner_only_profile_rejects_left = do {
-    let profile = with_join_kinds(standard_profile, ['Inner]);
-    expect_profile_err("inner_only_profile_rejects_left", validate(left_join_plan(), profile))
-};
-
-export def test_left_join_accepted_by_standard = expect_ok("left_join_accepted_by_standard", validate(left_join_plan(), standard_profile));
-
-export def test_scalar_function_restriction = do {
-    let no_gt: Array(ScalarFunction) = ['Abs, 'Round, 'Floor, 'Ceil, 'Lower, 'Upper, 'Length, 'Trim, 'Substr, 'Coalesce, 'Eq, 'Ne, 'Lt, 'Le, 'Ge, 'And, 'Or, 'Not];
-    let profile = with_scalar_functions(standard_profile, no_gt);
-    expect_profile_err("scalar_function_restriction", validate(simple_plan(), profile))
-};
-
-export def test_count_star_distinct_rejected = expect_structure_err("count_star_distinct_rejected", validate(bad_distinct_plan(), standard_profile));
-
-export def test_scalar_arity_rejected = expect_structure_err("scalar_arity_rejected", validate(bad_arity_plan(), standard_profile));
-
-export def test_negative_limit_rejected = expect_structure_err("negative_limit_rejected", validate(negative_limit_plan(), standard_profile));
-
-export def test_bad_identifier_rejected = expect_identifier_err("bad_identifier_rejected", validate(bad_ident_plan(), standard_profile));
-
-export def test_unknown_source_rejected = expect_structure_err("unknown_source_rejected", validate(unknown_source_plan(), standard_profile));
-
-# Ent-1 requires the final Plan revision to be a String such as
-# "logistics-ontology-v1"; validate must preserve it verbatim.
-def domain_revision_plan: Fn() -> Plan = fn() {
-    {
-        revision: "logistics-ontology-v1",
-        source: source("orders", "o"),
-        projections: [{expr: col_expr("o", "id"), alias: ident("id")}],
-        filter: 'None,
-        joins: [],
-        group_by: [],
-        ordering: [],
-        limit: 'None,
-    }
-};
-
-export def test_domain_revision_preserved = do {
-    let plan = domain_revision_plan();
-    match validate(plan, standard_profile) {
-        'Ok(validated) => {
-            if validated.revision == "logistics-ontology-v1" {
-                "domain_revision_preserved: ok"
-            } else {
-                fail!("domain_revision_preserved: revision changed", validated.revision)
-            }
-        },
-        'Err(issue) => fail!("domain_revision_preserved: unexpected rejection", issue),
-    }
-};
-
-export def test_empty_projection_rejected = expect_structure_err("empty_projection_rejected", validate(empty_projection_plan(), standard_profile));
-
-# --- Substr scalar function --------------------------------------------------------
-
-def substr_plan: Fn() -> Plan = fn() {
-    {
-        revision: "v1",
-        source: source("orders", "o"),
-        projections: [
-            {expr: scalar_call('Substr, [col_expr("o", "created_at"), lit('Int(1)), lit('Int(7))]), alias: ident("order_month")},
+        order_by: [
+            {expr: 'Value('Scalar({func: 'Substr, args: ['Column({alias: "c", column: "name"}), 'Value('Int(1)), 'Value('Int(2))]})), dir: 'Asc},
         ],
-        filter: 'None,
-        joins: [],
-        group_by: [],
-        ordering: [],
         limit: 'None,
     }
 };
 
-def substr2_plan: Fn() -> Plan = fn() {
-    {
-        revision: "v1",
-        source: source("orders", "o"),
-        projections: [
-            {expr: scalar_call('Substr, [col_expr("o", "created_at"), lit('Int(1))]), alias: ident("month_prefix")},
-        ],
-        filter: 'None,
-        joins: [],
-        group_by: [],
-        ordering: [],
-        limit: 'None,
-    }
+def expected_demo_sql: String = r#"SELECT "o"."id" AS "order_id", substr("c"."name", ?, ?) AS "name_prefix", count(distinct "o"."id") AS "order_count" FROM "orders" AS "o" LEFT JOIN "customers" AS "c" ON "o"."customer_id" = "c"."id" WHERE ("o"."total" > ?) GROUP BY "o"."customer_id" ORDER BY count(distinct "o"."id") DESC, "c"."name" ASC LIMIT ?"#;
+
+def expected_demo_bindings: Array(qb.Val) = ['Int(1), 'Int(3), 'Int(100), 'Int(25)];
+
+def expected_order_agg_sql: String = r#"SELECT "o"."customer_id" AS "customer_id" FROM "orders" AS "o" GROUP BY "o"."customer_id" ORDER BY count(distinct "o"."id") DESC, "o"."customer_id" ASC LIMIT ?"#;
+
+def expected_order_scalar_sql: String = r#"SELECT "c"."id" AS "id" FROM "customers" AS "c" ORDER BY substr("c"."name", ?, ?) ASC"#;
+
+# 公共类型可直接构造：Val 与 Query 形状。
+export def test_query_shape: Bool = do {
+    let query: qb.Query = {sql: "SELECT ?", bindings: ['Int(1)]};
+    query.sql == "SELECT ?" && query.bindings == ['Int(1)].ty!(Array(qb.Val))
 };
 
-def bad_substr_plan: Fn(Int) -> Plan = fn(arg_count) {
-    let args = if arg_count == 1 {
-        [col_expr("o", "created_at")]
-    } else {
-        [col_expr("o", "created_at"), lit('Int(1)), lit('Int(7)), lit('Int(9))]
+# full_profile 覆盖全部标准算子与细化能力。
+export def test_full_profile: Bool = do {
+    let p = qb.full_profile();
+    p.allow_filter && p.allow_join && p.allow_aggregation && p.allow_distinct
+        && p.allow_group_by && p.allow_order_by && p.allow_limit
+        && array.length(p.join_kinds) == 2
+        && array.length(p.aggregate_functions) == 5
+        && array.length(p.scalar_functions) == 5
+};
+
+# operators() 摘要：demo Plan 使用 join(Left)/aggregation(Count,distinct)/filter/group/order/limit/substr。
+export def test_operators_demo: Bool = do {
+    let use = qb.operators(build_demo_plan());
+    use.uses_join && use.join_kinds == ['Left].ty!(Array(qb.JoinKind))
+        && use.uses_aggregation && use.aggregate_functions == ['Count].ty!(Array(qb.AggregateFunc))
+        && use.uses_distinct && use.uses_filter && use.uses_group_by
+        && use.uses_order_by && use.uses_limit
+        && use.scalar_functions == ['Substr].ty!(Array(qb.ScalarFunc))
+};
+
+# operators() 摘要：simple Plan 不使用任何高级算子。
+export def test_operators_simple: Bool = do {
+    let use = qb.operators(build_simple_plan());
+    !use.uses_join && array.length(use.join_kinds) == 0
+        && !use.uses_aggregation && array.length(use.aggregate_functions) == 0
+        && !use.uses_distinct && !use.uses_filter && !use.uses_group_by
+        && !use.uses_order_by && !use.uses_limit
+        && array.length(use.scalar_functions) == 0
+};
+
+# profile 接受/拒绝：full 接受全部；受限 profile 拒绝对应越界能力。
+export def test_profile_decisions: Bool = do {
+    let full = qb.full_profile();
+    let demo = build_demo_plan();
+    let simple = build_simple_plan();
+    let no_join: qb.PlanProfile = {allow_filter: full.allow_filter, allow_join: 'False, join_kinds: full.join_kinds,
+        allow_aggregation: full.allow_aggregation, aggregate_functions: full.aggregate_functions,
+        allow_distinct: full.allow_distinct, allow_group_by: full.allow_group_by,
+        allow_order_by: full.allow_order_by, allow_limit: full.allow_limit,
+        scalar_functions: full.scalar_functions};
+    let no_distinct: qb.PlanProfile = {allow_filter: full.allow_filter, allow_join: full.allow_join, join_kinds: full.join_kinds,
+        allow_aggregation: full.allow_aggregation, aggregate_functions: full.aggregate_functions,
+        allow_distinct: 'False, allow_group_by: full.allow_group_by,
+        allow_order_by: full.allow_order_by, allow_limit: full.allow_limit,
+        scalar_functions: full.scalar_functions};
+    qb.plan_within_profile(full, demo)
+        && qb.plan_within_profile(full, simple)
+        && !qb.plan_within_profile(no_join, demo)
+        && !qb.plan_within_profile(no_distinct, demo)
+};
+
+# validate 成功路径：返回原 Plan；profile 是能力声明，不改变算子语义。
+export def test_validate_returns_plan: Bool = do {
+    let full = qb.full_profile();
+    let plan = build_demo_plan();
+    let validated = qb.validate(full, plan);
+    validated.revision == plan.revision
+};
+
+# transform_sqlite：合法 Plan 产生确定 SQL 与有序 bindings，占位符数与绑定数一致。
+export def test_transform_exact: Bool = do {
+    let query = qb.transform_sqlite(build_demo_plan());
+    query.sql == expected_demo_sql
+        && query.bindings == expected_demo_bindings
+        && placeholder_count(query.sql) == array.length(query.bindings)
+};
+
+# 确定性：同一个 Plan 两次转换逐字节一致。
+export def test_determinism: Bool = do {
+    let plan = build_demo_plan();
+    let q1 = qb.transform_sqlite(plan);
+    let q2 = qb.transform_sqlite(plan);
+    q1.sql == q2.sql && q1.bindings == q2.bindings
+};
+
+# profile 不改变算子语义：同一 Plan 在不同（都接受它的）profile 下产生相同 Query。
+export def test_profile_does_not_change_semantics: Bool = do {
+    let full = qb.full_profile();
+    let plan = build_simple_plan();
+    let restricted: qb.PlanProfile = {allow_filter: 'False, allow_join: 'False, join_kinds: [].ty!(Array(qb.JoinKind)),
+        allow_aggregation: 'False, aggregate_functions: [].ty!(Array(qb.AggregateFunc)),
+        allow_distinct: 'False, allow_group_by: 'False, allow_order_by: 'False,
+        allow_limit: 'False, scalar_functions: [].ty!(Array(qb.ScalarFunc))};
+    let q1 = qb.build_query(full, plan);
+    let q2 = qb.build_query(restricted, plan);
+    q1.sql == q2.sql && q1.bindings == q2.bindings
+};
+
+# build_query = validate + transform_sqlite；simple Plan 的绑定顺序与占位符一致。
+export def test_build_query_simple: Bool = do {
+    let query = qb.build_query(qb.full_profile(), build_simple_plan());
+    query.sql == r#"SELECT "o"."id" AS "id", ? AS "seven" FROM "orders" AS "o""#
+        && query.bindings == ['Int(7)].ty!(Array(qb.Val))
+        && placeholder_count(query.sql) == array.length(query.bindings)
+};
+
+# 等值连接：多条件 join 按顺序渲染 ON a AND b，绑定仍有序。
+export def test_join_multiple_conditions: Bool = do {
+    let plan: qb.Plan = {
+        revision: "join-2",
+        source: {name: "a", alias: "x"},
+        joins: [{
+            kind: 'Inner,
+            table: {name: "b", alias: "y"},
+            on: [
+                {left: {alias: "x", column: "id"}, right: {alias: "y", column: "aid"}},
+                {left: {alias: "x", column: "tenant"}, right: {alias: "y", column: "tenant"}},
+            ],
+        }],
+        projection: [{expr: 'Value('Column({alias: "x", column: "id"})), alias: "id"}],
+        filter: 'None,
+        group_by: [],
+        order_by: [],
+        limit: 'None,
     };
-    {
-        revision: "v2",
-        source: source("orders", "o"),
-        projections: [{expr: scalar_call('Substr, args), alias: ident("order_month")}],
-        filter: 'None,
+    let query = qb.transform_sqlite(plan);
+    query.sql == r#"SELECT "x"."id" AS "id" FROM "a" AS "x" INNER JOIN "b" AS "y" ON "x"."id" = "y"."aid" AND "x"."tenant" = "y"."tenant""#
+};
+
+# 布尔表达式：Not 与 Or 渲染为 NOT (...) 与 (... OR ...)。
+export def test_bool_expr_rendering: Bool = do {
+    let plan: qb.Plan = {
+        revision: "bool-1",
+        source: {name: "t", alias: "t"},
         joins: [],
+        projection: [{expr: 'Value('Column({alias: "t", column: "id"})), alias: "id"}],
+        filter: 'Some('Or([
+            'Not('Compare({op: 'Eq, left: 'Column({alias: "t", column: "status"}), right: 'Value('String("done"))})),
+            'Compare({op: 'Lt, left: 'Column({alias: "t", column: "n"}), right: 'Value('Float(1.5))}),
+        ])),
         group_by: [],
-        ordering: [],
+        order_by: [],
         limit: 'None,
-    }
+    };
+    let query = qb.transform_sqlite(plan);
+    query.sql == r#"SELECT "t"."id" AS "id" FROM "t" AS "t" WHERE (NOT ("t"."status" = ?) OR "t"."n" < ?)"#
+        && query.bindings == ['String("done"), 'Float(1.5)].ty!(Array(qb.Val))
 };
 
-export def test_substr_three_args_renders = do {
-    let query = transform_sqlite(substr_plan(), standard_profile);
-    if query.sql == "SELECT substr(o.created_at, ?, ?) AS order_month FROM orders AS o" {
-        "substr_three_args_renders: ok"
-    } else {
-        fail!("substr_three_args_renders: sql mismatch", query.sql)
-    }
+# Top N 回归：ORDER BY 聚合降序 + 维度升序；SQL 与 bindings 逐字节确定。
+export def test_order_by_aggregate: Bool = do {
+    let plan = build_order_agg_plan();
+    let q1 = qb.transform_sqlite(plan);
+    let q2 = qb.transform_sqlite(plan);
+    q1.sql == expected_order_agg_sql
+        && q1.bindings == ['Int(10)].ty!(Array(qb.Val))
+        && q1.sql == q2.sql && q1.bindings == q2.bindings
+        && placeholder_count(q1.sql) == array.length(q1.bindings)
 };
 
-export def test_substr_two_args_accepted = expect_ok("substr_two_args_accepted", validate(substr2_plan(), standard_profile));
+# operators/profile 识别排序表达式中的聚合与 distinct 能力（聚合只出现在 ORDER BY）。
+export def test_order_by_operators: Bool = do {
+    let plan = build_order_agg_plan();
+    let use = qb.operators(plan);
+    let full = qb.full_profile();
+    let no_agg: qb.PlanProfile = {allow_filter: full.allow_filter, allow_join: full.allow_join, join_kinds: full.join_kinds,
+        allow_aggregation: 'False, aggregate_functions: full.aggregate_functions,
+        allow_distinct: full.allow_distinct, allow_group_by: full.allow_group_by,
+        allow_order_by: full.allow_order_by, allow_limit: full.allow_limit,
+        scalar_functions: full.scalar_functions};
+    let no_count: qb.PlanProfile = {allow_filter: full.allow_filter, allow_join: full.allow_join, join_kinds: full.join_kinds,
+        allow_aggregation: full.allow_aggregation, aggregate_functions: ['Sum, 'Avg, 'Min, 'Max],
+        allow_distinct: full.allow_distinct, allow_group_by: full.allow_group_by,
+        allow_order_by: full.allow_order_by, allow_limit: full.allow_limit,
+        scalar_functions: full.scalar_functions};
+    let no_distinct: qb.PlanProfile = {allow_filter: full.allow_filter, allow_join: full.allow_join, join_kinds: full.join_kinds,
+        allow_aggregation: full.allow_aggregation, aggregate_functions: full.aggregate_functions,
+        allow_distinct: 'False, allow_group_by: full.allow_group_by,
+        allow_order_by: full.allow_order_by, allow_limit: full.allow_limit,
+        scalar_functions: full.scalar_functions};
+    use.uses_aggregation && use.aggregate_functions == ['Count].ty!(Array(qb.AggregateFunc))
+        && use.uses_distinct
+        && qb.plan_within_profile(full, plan)
+        && !qb.plan_within_profile(no_agg, plan)
+        && !qb.plan_within_profile(no_count, plan)
+        && !qb.plan_within_profile(no_distinct, plan)
+};
 
-export def test_substr_one_arg_rejected = expect_structure_err("substr_one_arg_rejected", validate(bad_substr_plan(1), standard_profile));
+# operators 识别排序表达式中的 scalar 能力（scalar 只出现在 ORDER BY）。
+export def test_order_by_scalar: Bool = do {
+    let plan = build_order_scalar_plan();
+    let use = qb.operators(plan);
+    let query = qb.transform_sqlite(plan);
+    use.scalar_functions == ['Substr].ty!(Array(qb.ScalarFunc))
+        && query.sql == expected_order_scalar_sql
+        && query.bindings == ['Int(1), 'Int(2)].ty!(Array(qb.Val))
+};
 
-export def test_substr_four_args_rejected = expect_structure_err("substr_four_args_rejected", validate(bad_substr_plan(4), standard_profile));
-
-export def test_substr_in_profile_whitelist = expect_ok("substr_in_profile_whitelist", validate(substr_plan(), standard_profile));
-
-# --- allow_distinct semantics ---------------------------------------------------------
-
-def distinct_plan: Fn() -> Plan = fn() {
-    {
-        revision: "v1",
-        source: source("orders", "o"),
-        projections: [{expr: agg_call('Count, 'Some(col_expr("o", "customer_id")), 'True), alias: ident("customers")}],
-        filter: 'None,
+# Top N 正整数语义：limit 为正整数时通过验证与转换。
+export def test_limit_positive: Bool = do {
+    let plan: qb.Plan = {
+        revision: "limit-1",
+        source: {name: "orders", alias: "o"},
         joins: [],
+        projection: [{expr: 'Value('Column({alias: "o", column: "id"})), alias: "id"}],
+        filter: 'None,
         group_by: [],
-        ordering: [],
-        limit: 'None,
-    }
+        order_by: [],
+        limit: 'Some(1),
+    };
+    let validated = qb.validate(qb.full_profile(), plan);
+    let query = qb.transform_sqlite(plan);
+    validated.limit == 'Some(1)
+        && query.sql == r#"SELECT "o"."id" AS "id" FROM "orders" AS "o" LIMIT ?"#
+        && query.bindings == ['Int(1)].ty!(Array(qb.Val))
 };
 
-def without_distinct: Fn(PlanProfile) -> PlanProfile = fn(profile) {
-    {
-        allow_joins: profile.allow_joins,
-        join_kinds: profile.join_kinds,
-        allow_filter: profile.allow_filter,
-        allow_group_by: profile.allow_group_by,
-        allow_order_by: profile.allow_order_by,
-        allow_limit: profile.allow_limit,
-        allow_distinct: 'False,
-        scalar_functions: profile.scalar_functions,
-        aggregate_functions: profile.aggregate_functions,
-    }
-};
-
-export def test_distinct_accepted_by_standard = expect_ok("distinct_accepted_by_standard", validate(distinct_plan(), standard_profile));
-
-export def test_allow_distinct_false_rejects_distinct = do {
-    let profile = without_distinct(standard_profile);
-    match validate(distinct_plan(), profile) {
-        'Err('Profile(message)) => {
-            if string.contains(message, "DISTINCT") {
-                "allow_distinct_false_rejects_distinct: ok"
-            } else {
-                fail!("allow_distinct_false_rejects_distinct: unexpected message", message)
-            }
-        },
-        'Err(issue) => fail!("allow_distinct_false_rejects_distinct: unexpected issue", issue),
-        'Ok(_) => fail!("allow_distinct_false_rejects_distinct: DISTINCT aggregate accepted"),
-    }
+export def summary: String = do {
+    let demo = qb.transform_sqlite(build_demo_plan());
+    string.join([
+        "query-builder contract checks: ok",
+        `sql: \{demo.sql}`,
+        `bindings: [\{bindings_text(demo.bindings)}]`,
+    ], "\n")
 };

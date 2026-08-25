@@ -1,63 +1,175 @@
-# Showcase: illegal or out-of-profile Plans produce Host diagnostics and no
-# Query. Run with --best-effort to collect every independent diagnostic:
-#   telora run invalid -C query-builder --best-effort
-# The command exits non-zero and never publishes an Entry output.
-import "@src/lib.telora" {
-    Plan, standard_profile, select_profile, read_profile,
-    source, col_ref, col_expr, lit, scalar_call, agg_call, ident,
-    transform_sqlite,
+# query-builder/src/bin/invalid.telora
+# 展示越界或非法 Plan 产生 Host 诊断且无 Query。
+# 每个 export 独立失败；best-effort 运行（run invalid --best-effort）收集全部诊断，
+# 非零退出且不产生任何 Entry effect（无 output）。
+# 失败消息按类别前缀区分：structure:（非法结构/无效标识符）、profile:（profile 越界）。
+
+import "@src/lib.telora" as qb;
+
+def restrict_distinct: Fn(qb.PlanProfile) -> qb.PlanProfile = fn(p) {
+    {
+        allow_filter: p.allow_filter,
+        allow_join: p.allow_join,
+        join_kinds: p.join_kinds,
+        allow_aggregation: p.allow_aggregation,
+        aggregate_functions: p.aggregate_functions,
+        allow_distinct: 'False,
+        allow_group_by: p.allow_group_by,
+        allow_order_by: p.allow_order_by,
+        allow_limit: p.allow_limit,
+        scalar_functions: p.scalar_functions,
+    }
 };
 
-# Violation 1: an equi-join is out of scope for select_profile.
-def join_plan: Fn() -> Plan = fn() {
+def restrict_join: Fn(qb.PlanProfile) -> qb.PlanProfile = fn(p) {
     {
-        revision: "v1",
-        source: source("orders", "o"),
-        projections: [{expr: col_expr("o", "id"), alias: ident("id")}],
-        filter: 'None,
-        joins: [
-            {kind: 'Inner, right: source("customers", "c"), on: [
-                {left: col_ref("o", "customer_id"), right: col_ref("c", "id")},
-            ]},
+        allow_filter: p.allow_filter,
+        allow_join: 'False,
+        join_kinds: p.join_kinds,
+        allow_aggregation: p.allow_aggregation,
+        aggregate_functions: p.aggregate_functions,
+        allow_distinct: p.allow_distinct,
+        allow_group_by: p.allow_group_by,
+        allow_order_by: p.allow_order_by,
+        allow_limit: p.allow_limit,
+        scalar_functions: p.scalar_functions,
+    }
+};
+
+def bad_substr_plan: Fn() -> qb.Plan = fn() {
+    {
+        revision: "bad-substr",
+        source: {name: "orders", alias: "o"},
+        joins: [],
+        projection: [
+            {expr: 'Value('Scalar({func: 'Substr, args: ['Column({alias: "o", column: "name"})]})), alias: "prefix"},
         ],
-        group_by: [],
-        ordering: [],
-        limit: 'None,
-    }
-};
-
-# Violation 2: an aggregate call is out of scope for read_profile.
-def aggregate_plan: Fn() -> Plan = fn() {
-    {
-        revision: "v2",
-        source: source("orders", "o"),
-        projections: [{expr: agg_call('Count, 'None, 'False), alias: ident("order_count")}],
         filter: 'None,
-        joins: [],
         group_by: [],
-        ordering: [],
+        order_by: [],
         limit: 'None,
     }
 };
 
-# Violation 3: a column references an unknown source alias; the plan is
-# structurally illegal even for standard_profile.
-def unknown_source_plan: Fn() -> Plan = fn() {
+def bad_identifier_plan: Fn() -> qb.Plan = fn() {
     {
-        revision: "v3",
-        source: source("orders", "o"),
-        projections: [{expr: col_expr("ghost", "id"), alias: ident("id")}],
-        filter: 'None,
+        revision: "bad-identifier",
+        source: {name: "orders-2024", alias: "o"},
         joins: [],
+        projection: [{expr: 'Value('Column({alias: "o", column: "id"})), alias: "id"}],
+        filter: 'None,
         group_by: [],
-        ordering: [],
+        order_by: [],
         limit: 'None,
     }
 };
 
+def bad_alias_plan: Fn() -> qb.Plan = fn() {
+    {
+        revision: "bad-alias",
+        source: {name: "orders", alias: "o"},
+        joins: [],
+        projection: [{expr: 'Value('Column({alias: "ghost", column: "id"})), alias: "id"}],
+        filter: 'None,
+        group_by: [],
+        order_by: [],
+        limit: 'None,
+    }
+};
+
+def demo_plan: Fn() -> qb.Plan = fn() {
+    {
+        revision: "demo-orders-1",
+        source: {name: "orders", alias: "o"},
+        joins: [
+            {
+                kind: 'Left,
+                table: {name: "customers", alias: "c"},
+                on: [{left: {alias: "o", column: "customer_id"}, right: {alias: "c", column: "id"}}],
+            },
+        ],
+        projection: [
+            {expr: 'Agg({func: 'Count, arg: 'Column({alias: "o", column: "id"}), distinct: 'True}), alias: "order_count"},
+        ],
+        filter: 'None,
+        group_by: [],
+        order_by: [],
+        limit: 'None,
+    }
+};
+
+def bad_limit_plan: Fn() -> qb.Plan = fn() {
+    {
+        revision: "bad-limit",
+        source: {name: "orders", alias: "o"},
+        joins: [],
+        projection: [{expr: 'Value('Column({alias: "o", column: "id"})), alias: "id"}],
+        filter: 'None,
+        group_by: [],
+        order_by: [],
+        limit: 'Some(0),
+    }
+};
+
+def bad_order_arity_plan: Fn() -> qb.Plan = fn() {
+    {
+        revision: "bad-order-arity",
+        source: {name: "orders", alias: "o"},
+        joins: [],
+        projection: [{expr: 'Value('Column({alias: "o", column: "id"})), alias: "id"}],
+        filter: 'None,
+        group_by: [],
+        order_by: [
+            {expr: 'Value('Scalar({func: 'Substr, args: ['Column({alias: "o", column: "name"})]})), dir: 'Asc},
+        ],
+        limit: 'None,
+    }
+};
+
+# 越界结构：Substr 只接受 1 个参数（非法 arity）→ structure 失败。
+export def invalid_substr_arity: String = do {
+    let _q = qb.transform_sqlite(bad_substr_plan());
+    "unreachable"
+};
+
+# 非法标识符：表名含连字符，不是合法 SQL 标识符 → structure 失败。
+export def invalid_identifier: String = do {
+    let _q = qb.transform_sqlite(bad_identifier_plan());
+    "unreachable"
+};
+
+# 非法结构：投影引用未知别名 ghost → structure 失败。
+export def unknown_alias: String = do {
+    let _q = qb.transform_sqlite(bad_alias_plan());
+    "unreachable"
+};
+
+# profile 越界：profile 关闭 distinct 聚合，Plan 使用 count(distinct ...) → profile 失败。
+export def distinct_not_allowed: String = do {
+    let _v = qb.validate(restrict_distinct(qb.full_profile()), demo_plan());
+    "unreachable"
+};
+
+# profile 越界：profile 关闭 join，Plan 使用 LEFT JOIN → profile 失败。
+export def join_not_allowed: String = do {
+    let _v = qb.validate(restrict_join(qb.full_profile()), demo_plan());
+    "unreachable"
+};
+
+# Top N 正整数语义：limit 必须是正整数；0 与负数都会被拒绝 → structure 失败。
+export def invalid_limit_nonpositive: String = do {
+    let _q = qb.transform_sqlite(bad_limit_plan());
+    "unreachable"
+};
+
+# 非法排序表达式：ORDER BY 中的 Substr 只给 1 个参数 → structure 失败。
+export def invalid_order_by_scalar_arity: String = do {
+    let _q = qb.transform_sqlite(bad_order_arity_plan());
+    "unreachable"
+};
+
+# Entry 要求的 output：同样失败，证明不会发布部分 Query。
 export def output: String = do {
-    let query1 = transform_sqlite(join_plan(), select_profile);
-    let query2 = transform_sqlite(aggregate_plan(), read_profile);
-    let query3 = transform_sqlite(unknown_source_plan(), standard_profile);
-    "unexpected successful queries"
+    let _q = qb.transform_sqlite(bad_alias_plan());
+    "unreachable"
 };

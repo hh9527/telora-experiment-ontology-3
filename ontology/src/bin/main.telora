@@ -1,99 +1,52 @@
-# ontology/src/bin/main.telora
-# 成功示例：虚构的小型 conference analytics 知识经 Request（含受控
-# filter/ordering/limit）得到 Plan，并调用公共 QueryBuilder 得到确定性
-# SQLite Query。
+# =============================================================================
+# ontology/src/bin/main.telora — 端到端示例
+# 虚构产品目录知识：QueryRequest（含维度筛选、有序排序、Top N）-> Plan ->
+# 公共 QueryBuilder 验证 -> 参数化 SQLite Query（bindings 非空）。
+# =============================================================================
 
-import "@src/ontology.telora" as ont;
-import "@src/example.telora" { prepared, SessionCount, TotalCapacity, AvgDuration, Track, CreatedMonth, SpeakerOrg };
 import "query-builder/lib.telora" as qb;
 import "std/array" as array;
+import "std/string" as string;
+import "@src/lib.telora" as edsl;
+import "@src/sample.telora" as sample;
 
-def request: ont.QueryRequest = {
-    measures: [
-        {id: SessionCount, subject: {tenant: "acme-con", role: "analyst"}, input: 'None},
-        {id: TotalCapacity, subject: {tenant: "acme-con", role: "admin"}, input: 'None},
-        {id: AvgDuration, subject: {tenant: "acme-con", role: "analyst"}, input: 'None},
-    ],
-    dimensions: [
-        {id: Track, subject: {tenant: "acme-con", role: "analyst"}, input: 'None},
-        {id: CreatedMonth, subject: {tenant: "acme-con", role: "analyst"}, input: 'None},
-        {id: SpeakerOrg, subject: {tenant: "acme-con", role: "analyst"}, input: 'None},
-    ],
-    filters: [
-        # 等值筛选
-        {id: Track, subject: {tenant: "acme-con", role: "analyst"}, op: 'Eq, input: 'String("AI")},
-        # 范围筛选：同一维度多个筛选，按请求顺序以 And 组合
-        {id: CreatedMonth, subject: {tenant: "acme-con", role: "analyst"}, op: 'Ge, input: 'String("2026-04")},
-        {id: CreatedMonth, subject: {tenant: "acme-con", role: "analyst"}, op: 'Le, input: 'String("2026-06")},
-    ],
-    ordering: [
-        # 指标降序 + 维度升序作为稳定 tie-break（显式区分类别）
-        {target: 'Measure(TotalCapacity), direction: 'Desc},
-        {target: 'Dimension(Track), direction: 'Asc},
-    ],
-    limit: 'Some(5),
-};
-
-def plan: qb.Plan = prepared.lower(request);
-
-def query: qb.Query = qb.transform_sqlite(plan, prepared.profile);
-
-def join_summary: String = do {
-    match array.get(plan.joins, 0) {
-        'Some(j) => do {
-            let right_alias = j.right.alias.text;
-            let left_col = match array.get(j.on, 0) {
-                'Some(cond) => `\{cond.left.source.text}.\{cond.left.column.text} = \{cond.right.source.text}.\{cond.right.column.text}`,
-                'None => "?",
-            };
-            `\{right_alias}: \{left_col}`
-        },
-        'None => "no joins",
+def render_val: Fn(qb.Val) -> String = fn(v) {
+    match v {
+        'String(s) => s,
+        'Int(i) => `\{i}`,
+        'Float(f) => `\{f}`,
+        'Bool(b) => if b { "true" } else { "false" },
     }
 };
 
-def expr_text: Fn(qb.Expr) -> String = fn(e) {
-    match e {
-        'Column(c) => `\{c.source.text}.\{c.column.text}`,
-        'AggCall(a) => match a.function {
-            'Count => "count",
-            'Sum => "sum",
-            'Avg => "avg",
-            'Min => "min",
-            'Max => "max",
-        },
-        'ScalarCall(s) => "scalar",
-        'Literal(_) => "lit",
-    }
-};
-
-def order_summary: String = do {
-    let texts = array.map(plan.ordering, fn(o) {
-        match o.direction {
-            'Asc => `\{expr_text(o.expr)} asc`,
-            'Desc => `\{expr_text(o.expr)} desc`,
-        }
-    });
-    array.fold(texts, "", fn(acc, t) { if acc == "" { t } else { `\{acc} | \{t}` } })
-};
-
-def bindings_summary: String = do {
-    let texts = array.map(query.bindings, fn(v) {
-        match v {
-            'Int(i) => `\{i}`,
-            'Float(f) => `\{f}`,
-            'String(s) => s,
-            'Bool(b) => match b { 'True => "true", 'False => "false" },
-        }
-    });
-    array.fold(texts, "", fn(acc, t) { if acc == "" { t } else { `\{acc},\{t}` } })
-};
-
-def limit_summary: String = match plan.limit {
-    'Some(n) => `\{n}`,
-    'None => "none",
+def render_bindings: Fn(Array(qb.Val)) -> String = fn(vals) {
+    let rendered = array.map(vals, fn(v) { render_val(v) });
+    string.join(rendered, ", ")
 };
 
 export def output: String = do {
-    `revision=\{plan.revision}; projections=\{array.length(plan.projections)}; group_by=\{array.length(plan.group_by)}; joins=\{array.length(plan.joins)}; join=\{join_summary}; ordering=[\{order_summary}]; limit=\{limit_summary}; sql=\{query.sql}; bindings=[\{bindings_summary}]`
+    let req: edsl.QueryRequest = {
+        measures: [
+            {id: "product_count", subject: "analyst", input: {weight: 1.0}},
+            {id: "total_value", subject: "analyst", input: {weight: 1.0}},
+        ],
+        dimensions: [
+            {id: "category_label", subject: "analyst", input: {hint: "group"}},
+            {id: "name_length", subject: "analyst", input: {hint: "group"}},
+        ],
+        filters: [
+            {id: "product_name", subject: "analyst", op: 'Ge, input: 'String("m")},
+            {id: "product_name", subject: "analyst", op: 'Le, input: 'String("t")},
+            {id: "name_length", subject: "analyst", op: 'Ge, input: 'Int(3)},
+        ],
+        ordering: [
+            {target: 'Measure("total_value"), direction: 'Desc},
+            {target: 'Dimension("category_label"), direction: 'Asc},
+        ],
+        limit: 'Some(5),
+    };
+    let plan = sample.lower_sample(req);
+    let profile = edsl.config_to_profile(sample.payload.profile_config);
+    let query = qb.build_query(profile, plan);
+    `revision=\{plan.revision}\nsql=\{query.sql}\nbindings=[\{render_bindings(query.bindings)}]`
 };

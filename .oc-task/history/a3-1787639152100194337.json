@@ -1,0 +1,20 @@
+{
+  "artifacts": [
+    "ent-1-model.a3"
+  ],
+  "artifacts_published": [
+    {
+      "artifact": "ent-1-model.a3",
+      "mtime_ns": 1787640006162500689
+    }
+  ],
+  "inputs": {
+    "ent-1-model.a3": 1787639151921359303
+  },
+  "role": "a3",
+  "schema": "telora.oc-task-attempt/v1",
+  "started_at_ns": 1787639152100194337,
+  "status": "submitted",
+  "submitted_at_ns": 1787640006162629608,
+  "task_id": "a3-1787639152100194337"
+}

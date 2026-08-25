@@ -1,77 +1,96 @@
-# ent-1/src/bin/query-surface.telora
-# 公共查询面演示/验证：使用不针对任何隐藏意图的通用 typed Request，实际验证
-# facade 可加载、lowering 确定、结果可编码、请求可经 JSON/codec 往返。
+# query-surface.telora — 公共查询面验证入口
 #
-# 通用请求（业务词汇组合，非隐藏意图的答案）：
-#   A. OrdersCreated 按 CarrierName、ServiceName 分组，筛选 OrderMonth >= 2026-01，
-#      按 CarrierName 升序，取前 5          （order grain + 筛选/排序/Top N）
-#   B. DeliveredPackages 按 ServiceName 分组 （package grain）
-#   C. UnitsShipped 按 ProductCategory 分组，筛选 ProductCategory = Electronics，
-#      取前 3                                 （item grain + 筛选 + Top N）
+# 使用不针对隐藏意图的通用 typed Request，实际验证：
+#   - facade 可加载
+#   - lowering 确定（同 Request 两次 lower 逐字节相同）
+#   - 文本维度 Ge/Le 可表达
+#   - 筛选值与 limit 都进入 bindings（非空）
+#   - 结果可编码（codec encode 成 Value / JSON stringify）
+# 本文件不针对任何具体隐藏意图预写完整答案。
 
-import "@src/query.telora" as query;
 import "query-builder/lib.telora" as qb;
 import "std/array" as array;
+import "std/eq" as eq;
 import "std/codec" as codec;
 import "std/json" as json;
 import "std/result" as result;
 import "std/value" { Value };
+import "@src/query.telora" as q;
 
-def subject: query.Subject = {tenant: "logistics", role: "analyst"};
+# ---------------------------------------------------------------------------
+# 通用 typed Request（仅业务词汇；不针对隐藏意图）
+# 包含：文本维度 Ge + Le 区间筛选、非文本筛选值不出现、正整数 Top N
+# ---------------------------------------------------------------------------
 
-def request_a: query.QueryRequest = {
-    measures: [{id: 'OrdersCreated, subject: subject, input: 'None}],
+def generic_request: q.Request = {
+    measures: [
+        'OrdersCreated,
+    ],
     dimensions: [
-        {id: 'CarrierName, subject: subject, input: 'None},
-        {id: 'ServiceName, subject: subject, input: 'None},
+        'OrderMonth,
+        'OriginRegion,
     ],
     filters: [
-        {id: 'OrderMonth, subject: subject, op: 'Ge, input: 'String("2026-01")},
+        {dimension: 'OrderMonth, op: 'Ge, value: 'String("2025-04")},
+        {dimension: 'OrderMonth, op: 'Le, value: 'String("2025-06")},
+        {dimension: 'OriginRegion, op: 'Eq, value: 'String("West")},
     ],
     ordering: [
-        {target: 'Dimension('CarrierName), direction: 'Asc},
+        {target: 'Measure('OrdersCreated), direction: 'Desc},
+        {target: 'Dimension('OrderMonth), direction: 'Asc},
+        {target: 'Dimension('OriginRegion), direction: 'Asc},
     ],
-    limit: 'Some(5),
+    limit: 'Some(7),
 };
 
-def request_b: query.QueryRequest = {
-    measures: [{id: 'DeliveredPackages, subject: subject, input: 'None}],
-    dimensions: [
-        {id: 'ServiceName, subject: subject, input: 'None},
-    ],
-    filters: [],
-    ordering: [],
-    limit: 'None,
+# ---------------------------------------------------------------------------
+# 1) lowering 确定性
+# ---------------------------------------------------------------------------
+
+def query1: qb.Query = q.lower(generic_request);
+def query2: qb.Query = q.lower(generic_request);
+
+def deterministic: Bool = query1.sql == query2.sql && eq.equal(query1.bindings, query2.bindings);
+
+# ---------------------------------------------------------------------------
+# 2) bindings：非空，且筛选值与 limit 都进入 bindings
+# ---------------------------------------------------------------------------
+
+def binding_texts: Array(String) = array.map(query1.bindings, fn(v) {
+    match v {
+        'String(s) => s,
+        'Int(i) => `\{i}`,
+        'Float(f) => `\{f}`,
+        'Bool(b) => match b { 'True => "true", 'False => "false" },
+    }
+});
+
+def contains_text: Fn(String) -> Bool = fn(needle) {
+    array.any(binding_texts, fn(t) { t == needle })
 };
 
-def request_c: query.QueryRequest = {
-    measures: [{id: 'UnitsShipped, subject: subject, input: 'None}],
-    dimensions: [
-        {id: 'ProductCategory, subject: subject, input: 'None},
-    ],
-    filters: [
-        {id: 'ProductCategory, subject: subject, op: 'Eq, input: 'String("Electronics")},
-    ],
-    ordering: [],
-    limit: 'Some(3),
-};
+def bindings_ok: Bool =
+    array.length(query1.bindings) > 0 &&
+    contains_text("2025-04") &&
+    contains_text("2025-06") &&
+    contains_text("West") &&
+    contains_text("7");
 
-def bool_text: Fn(Bool) -> String = fn(value) {
-    if value { "true" } else { "false" }
-};
+# ---------------------------------------------------------------------------
+# 3) 结果可编码（codec encode + JSON stringify）
+# ---------------------------------------------------------------------------
 
-export def output: String = do {
-    let q_a1: qb.Query = query.lower(request_a);
-    let q_a2: qb.Query = query.lower(request_a);
-    let q_b: qb.Query = query.lower(request_b);
-    let q_c: qb.Query = query.lower(request_c);
-    let deterministic: Bool = q_a1 == q_a2;
-    # JSON/codec 直接可用：请求编码 -> stringify -> 解码回同一请求，lower 结果一致
-    let encoded_req: Value = codec.encode(Value, request_a) |> result.unwrap;
-    let text: String = json.stringify(encoded_req);
-    let decoded: query.QueryRequest = json.decode(query.QueryRequest, text) |> result.unwrap;
-    let roundtrip: Bool = q_a1 == query.lower(decoded);
-    let encoded_query: Value = codec.encode(Value, q_a1) |> result.unwrap;
-    let query_text: String = json.stringify(encoded_query);
-    `query-surface ok: deterministic=\{bool_text(deterministic)}, roundtrip=\{bool_text(roundtrip)}, bindings=[\{array.length(q_a1.bindings)},\{array.length(q_b.bindings)},\{array.length(q_c.bindings)}], request_json=\{text}, query_json=\{query_text}`
+def encoded_request: Value = codec.encode(Value, generic_request) |> result.unwrap;
+def encoded_query: Value = codec.encode(Value, query1) |> result.unwrap;
+def request_json: String = json.stringify(encoded_request);
+def query_json: String = json.stringify(encoded_query);
+
+# ---------------------------------------------------------------------------
+# 汇总输出
+# ---------------------------------------------------------------------------
+
+export def output: String = if deterministic && bindings_ok {
+    `query-surface-ok | request_json=\{request_json} | query_json=\{query_json}`
+} else {
+    fail!("query-surface verify failed")
 };

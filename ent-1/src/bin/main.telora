@@ -1,47 +1,50 @@
-# ent-1/src/bin/main.telora
-# 合法场景（更新后）：OrdersCreated，筛选 2026-04 ~ 2026-06（OrderMonth 范围）、
-# Gold 客户（CustomerTier 等值）、华东地区（OriginRegion 等值），按
-# OrderMonth、CustomerTier、OriginRegion、CarrierName、ServiceName 分组，
-# 按订单数降序并以维度升序稳定打破并列，只取前 10 项。
-# 发布 Order grain 的只读规范 Plan 并由公共 QueryBuilder 转为参数化 Query。
+# 合法场景：OrdersCreated，筛选 2026-04..2026-06、Gold、华东，按 5 维分组，
+# 订单数降序 + 维度升序，Top 10。
 
-import "@src/model.telora" as model;
-import "ontology/ontology.telora" as ont;
+import "ontology/lib.telora" as edsl;
 import "query-builder/lib.telora" as qb;
 import "std/array" as array;
+import "std/string" as string;
+import "@src/model.telora" { logistics_profile, lower, lower_query };
 
-def subject: ont.Subject = {tenant: "logistics", role: "analyst"};
-
-def legal_request: ont.QueryRequest = {
+def legal_request: edsl.QueryRequest = {
     measures: [
-        {id: model.OrdersCreated, subject: subject, input: 'None},
+        {id: "orders_created", subject: "analyst", input: {weight: 1.0}},
     ],
     dimensions: [
-        {id: model.OrderMonth, subject: subject, input: 'None},
-        {id: model.CustomerTier, subject: subject, input: 'None},
-        {id: model.OriginRegion, subject: subject, input: 'None},
-        {id: model.CarrierName, subject: subject, input: 'None},
-        {id: model.ServiceName, subject: subject, input: 'None},
+        {id: "order_month", subject: "analyst", input: {hint: "group"}},
+        {id: "customer_tier", subject: "analyst", input: {hint: "group"}},
+        {id: "origin_region", subject: "analyst", input: {hint: "group"}},
+        {id: "carrier_name", subject: "analyst", input: {hint: "group"}},
+        {id: "service_name", subject: "analyst", input: {hint: "group"}},
     ],
     filters: [
-        {id: model.OrderMonth, subject: subject, op: 'Ge, input: 'String("2026-04")},
-        {id: model.OrderMonth, subject: subject, op: 'Le, input: 'String("2026-06")},
-        {id: model.CustomerTier, subject: subject, op: 'Eq, input: 'String("Gold")},
-        {id: model.OriginRegion, subject: subject, op: 'Eq, input: 'String("华东")},
+        {id: "order_month", subject: "analyst", op: 'Ge, input: 'String("2026-04")},
+        {id: "order_month", subject: "analyst", op: 'Le, input: 'String("2026-06")},
+        {id: "customer_tier", subject: "analyst", op: 'Eq, input: 'String("Gold")},
+        {id: "origin_region", subject: "analyst", op: 'Eq, input: 'String("East China")},
     ],
     ordering: [
-        {target: 'Measure(model.OrdersCreated), direction: 'Desc},
-        {target: 'Dimension(model.OrderMonth), direction: 'Asc},
-        {target: 'Dimension(model.CustomerTier), direction: 'Asc},
-        {target: 'Dimension(model.OriginRegion), direction: 'Asc},
-        {target: 'Dimension(model.CarrierName), direction: 'Asc},
-        {target: 'Dimension(model.ServiceName), direction: 'Asc},
+        {target: 'Measure("orders_created"), direction: 'Desc},
+        {target: 'Dimension("order_month"), direction: 'Asc},
+        {target: 'Dimension("customer_tier"), direction: 'Asc},
+        {target: 'Dimension("origin_region"), direction: 'Asc},
+        {target: 'Dimension("carrier_name"), direction: 'Asc},
+        {target: 'Dimension("service_name"), direction: 'Asc},
     ],
     limit: 'Some(10),
 };
 
-export def output: String = do {
-    let plan: qb.Plan = model.prepared.lower(legal_request);
-    let query: qb.Query = qb.transform_sqlite(plan, model.prepared.profile);
-    `plan=\{plan.revision}\n\{query.sql}\nbindings=\{array.length(query.bindings)}`
+def val_text: Fn(qb.Val) -> String = fn(v) {
+    match v {
+        'String(s) => s,
+        'Int(i) => `\{i}`,
+        'Float(f) => `\{f}`,
+        'Bool(b) => match b { 'True => "true", 'False => "false" },
+    }
 };
+
+def plan: qb.Plan = lower(legal_request);
+def query: qb.Query = lower_query(legal_request);
+
+export def output: String = `revision=\{plan.revision} | sql=\{query.sql} | bindings=[\{string.join(array.map(query.bindings, val_text), ",")}]`;

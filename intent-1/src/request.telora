@@ -1,44 +1,66 @@
-import "ent-1/query.telora" as query;
+# intent-1/src/request.telora
+# A4：仅使用 Ent-1 公共查询面（业务词汇 + Request + lower）构造 typed Request。
+# 合法意图：2026-04..2026-06 期间 Gold 客户从“华东”(East China) 发货的已创建订单数，
+#   按 创建月份/客户等级/地区 分组，计数降序 + 三维度升序 tie-break，Top 10。
+# 非法意图：已创建订单数按商品类别(ProductCategory)分组（fan-out，应被拒绝）。
 
-export def subject: query.Subject = { tenant: "a4", role: "query-designer" };
+import "ent-1/query.telora" as q;
 
-# 合法意图：统计 2026 年 4 月到 6 月期间 Gold 客户从“华东”地区发货的已创建订单数，
-# 并按订单创建月份、客户等级和发货仓库所属地区分组；按订单数降序，只返回前 10 组，
-# 订单数相同时依次按月份、客户等级、地区名称升序。
-export def legal_request: query.QueryRequest = {
-    measures: [
-        { id: 'OrdersCreated, subject, input: 'None },
-    ],
-    dimensions: [
-        { id: 'OrderMonth, subject, input: 'None },
-        { id: 'CustomerTier, subject, input: 'None },
-        { id: 'OriginRegion, subject, input: 'None },
-    ],
+export def legal_request: q.Request = {
+    measures: ['OrdersCreated],
+    dimensions: ['OrderMonth, 'CustomerTier, 'OriginRegion],
     filters: [
-        { id: 'OrderMonth, subject, op: 'Ge, input: 'String("2026-04") },
-        { id: 'OrderMonth, subject, op: 'Le, input: 'String("2026-06") },
-        { id: 'CustomerTier, subject, op: 'Eq, input: 'String("Gold") },
-        { id: 'OriginRegion, subject, op: 'Eq, input: 'String("华东") },
+        {dimension: 'OrderMonth, op: 'Ge, value: 'String("2026-04")},
+        {dimension: 'OrderMonth, op: 'Le, value: 'String("2026-06")},
+        {dimension: 'CustomerTier, op: 'Eq, value: 'String("Gold")},
+        {dimension: 'OriginRegion, op: 'Eq, value: 'String("East China")},
     ],
     ordering: [
-        { target: 'Measure('OrdersCreated), direction: 'Desc },
-        { target: 'Dimension('OrderMonth), direction: 'Asc },
-        { target: 'Dimension('CustomerTier), direction: 'Asc },
-        { target: 'Dimension('OriginRegion), direction: 'Asc },
+        {target: 'Measure('OrdersCreated), direction: 'Desc},
+        {target: 'Dimension('OrderMonth), direction: 'Asc},
+        {target: 'Dimension('CustomerTier), direction: 'Asc},
+        {target: 'Dimension('OriginRegion), direction: 'Asc},
     ],
     limit: 'Some(10),
 };
 
-# 非法意图：统计已创建订单数，并按所含商品的商品类别分组。
-# 忠实保留该组合（不替换维度、不改变 grain），公共模型应整体拒绝且无 Query。
-export def invalid_request: query.QueryRequest = {
-    measures: [
-        { id: 'OrdersCreated, subject, input: 'None },
-    ],
-    dimensions: [
-        { id: 'ProductCategory, subject, input: 'None },
-    ],
+# 非法意图 1：订单 grain + ProductCategory 分组（fan-out，公共模型应拒绝）。
+export def illegal_fanout_request: q.Request = {
+    measures: ['OrdersCreated],
+    dimensions: ['ProductCategory],
     filters: [],
     ordering: [],
     limit: 'None,
+};
+
+# 非法意图 2：非正 limit（Top N 必须是正整数）。
+export def illegal_zero_limit_request: q.Request = {
+    measures: ['OrdersCreated],
+    dimensions: [],
+    filters: [],
+    ordering: [],
+    limit: 'Some(0),
+};
+
+# 非法意图 3：排序引用未请求的投影（CarrierName 不在 measures/dimensions）。
+export def illegal_unrequested_order_request: q.Request = {
+    measures: ['OrdersCreated],
+    dimensions: ['OrderMonth],
+    filters: [],
+    ordering: [
+        {target: 'Measure('OrdersCreated), direction: 'Desc},
+        {target: 'Dimension('CarrierName), direction: 'Asc},
+    ],
+    limit: 'Some(5),
+};
+
+# 非法意图 4：类型不合规的筛选输入（文本维度 OriginRegion 传 'Int）。
+export def illegal_bad_filter_type_request: q.Request = {
+    measures: ['OrdersCreated],
+    dimensions: [],
+    filters: [
+        {dimension: 'OriginRegion, op: 'Eq, value: 'Int(5)},
+    ],
+    ordering: [],
+    limit: 'Some(5),
 };

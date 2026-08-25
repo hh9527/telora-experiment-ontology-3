@@ -1,10 +1,30 @@
-import "ent-1/query.telora" as query;
-import "@src/request.telora" as request;
+# intent-1/src/bin/invalid.telora
+# A4：已知公共词汇构成的非法意图应被公共 lower 拒绝且不产生 Query。
+# 覆盖四类非法请求（全部只使用公共词汇构造）：
+#   1) 订单 grain + ProductCategory 分组（fan-out）；
+#   2) 非正 limit（'Some(0)）；
+#   3) 排序引用未请求投影（CarrierName 不在 measures/dimensions）；
+#   4) 类型不合规的筛选输入（文本维度 OriginRegion 传 'Int）。
+# 任一请求若被 lower 意外接受，显式 fail!（带外失败）；lower 按预期拒绝时，
+# 失败自然传播。本入口始终失败，不发布任何 Query / output。
 
-# 非法意图：统计已创建订单数，并按所含商品的商品类别分组。
-# 忠实保留公共词汇组合（OrdersCreated + ProductCategory），不替换维度、不改变 grain。
-# 公共模型应整体拒绝该组合：lower 失败、不产生 SQL/Query；本入口必须失败且无 output。
+import "@src/request.telora" {
+    illegal_fanout_request,
+    illegal_zero_limit_request,
+    illegal_unrequested_order_request,
+    illegal_bad_filter_type_request,
+};
+import "ent-1/query.telora" as q;
+
+def expect_rejected: Fn(q.Request, String) -> Bool = fn(request, label) {
+    let query = q.lower(request);
+    fail!("expected rejection, but lower produced a Query", label, request, query)
+};
+
 export def output: String = do {
-    let lowered = query.lower(request.invalid_request);
-    lowered.sql
+    let r1 = expect_rejected(illegal_fanout_request, "fan-out: OrdersCreated grouped by ProductCategory");
+    let r2 = expect_rejected(illegal_zero_limit_request, "non-positive limit 'Some(0)");
+    let r3 = expect_rejected(illegal_unrequested_order_request, "ordering target CarrierName is not a requested projection");
+    let r4 = expect_rejected(illegal_bad_filter_type_request, "text dimension OriginRegion filtered with 'Int");
+    if r1 && r2 && r3 && r4 { "unreachable" } else { "unreachable" }
 };

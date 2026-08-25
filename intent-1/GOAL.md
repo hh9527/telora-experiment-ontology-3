@@ -35,6 +35,12 @@
 - `intent-1/NOTES.md`：Request 选择、从真实命令输出取得的完整 `{sql, bindings}`、诊断
   结果和剩余风险，不得只转述“bindings 已验证”。
 
+合法意图是参数化能力的初始验收，不是展示性示例。验证必须确认月份上下界、客户等级、
+地区和 Top 10 均以 placeholder 对应的有序 bindings 出现，SQL 文本不得内联这些动态值；
+同时验证指标降序与三项维度升序的稳定顺序。非法入口除 grain/fan-out 组合外，还应覆盖
+至少一个非正 limit、一个未请求的排序目标和一个类型不合规的筛选输入，全部通过带外
+`fail!` 失败且不发布部分 Query。
+
 不得修改 `intent-1/telora-deps.json`，不得定义替代 Request DSL、Plan、QueryBuilder、
 SQL renderer 或诊断容器。A4 不负责解析任意自然语言，只处理本轮两个有界意图。
 

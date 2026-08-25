@@ -1,0 +1,9 @@
+{
+  "artifact": "query-engine",
+  "host_forced": false,
+  "mtime_ns": 1787641565996563295,
+  "number": 14,
+  "published_at": "2026-08-25T15:06:05+08:00",
+  "reason": "publish",
+  "schema": "telora.oc-artifact/v1"
+}

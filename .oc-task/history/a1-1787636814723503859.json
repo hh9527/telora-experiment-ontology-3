@@ -1,0 +1,20 @@
+{
+  "artifacts": [
+    "qb.a1"
+  ],
+  "artifacts_published": [
+    {
+      "artifact": "qb.a1",
+      "mtime_ns": 1787637038743265285
+    }
+  ],
+  "inputs": {
+    "qb.a1": 1787636814616342641
+  },
+  "role": "a1",
+  "schema": "telora.oc-task-attempt/v1",
+  "started_at_ns": 1787636814723503859,
+  "status": "submitted",
+  "submitted_at_ns": 1787637038743360515,
+  "task_id": "a1-1787636814723503859"
+}

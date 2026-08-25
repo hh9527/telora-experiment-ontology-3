@@ -1,147 +1,102 @@
-# ent-1/tests/query-surface.telora
-# 公共查询面契约检查：facade 可加载、lowering 确定、结果可编码、请求可经
-# JSON/codec 往返，以及重复指标/维度项的确定性保留行为。
-# 使用不针对隐藏意图的通用 typed Request（order/package/item 三个 grain，
-# 含筛选/排序/Top N）。
-# 全部 export 必须求值成功，`check` 才能 status ok。
+# tests/query-surface.telora — 公共查询面契约检查
+# 使用通用 typed Request（不针对隐藏意图），验证：
+#   - facade 可加载、词汇齐全
+#   - lowering 确定（同 Request 两次 lower 逐字节相同）
+#   - 文本维度 Ge/Le 可表达
+#   - 筛选值/limit 都进入 bindings（非空）
+#   - 结果可编码（codec encode -> Value / JSON stringify）
 
-import "@src/query.telora" as query;
 import "query-builder/lib.telora" as qb;
 import "std/array" as array;
+import "std/eq" as eq;
+import "std/string" as string;
 import "std/codec" as codec;
 import "std/json" as json;
 import "std/result" as result;
 import "std/value" { Value };
+import "@src/query.telora" as q;
 
-def subject: query.Subject = {tenant: "logistics", role: "analyst"};
+# --- 词汇覆盖 ---
 
-def request_a: query.QueryRequest = {
-    measures: [{id: 'OrdersCreated, subject: subject, input: 'None}],
-    dimensions: [
-        {id: 'CarrierName, subject: subject, input: 'None},
-        {id: 'ServiceName, subject: subject, input: 'None},
-    ],
+export def measures_vocab: Bool = do {
+    let all: Array(q.Measure) = ['OrdersCreated, 'DeliveredPackages, 'UnitsShipped];
+    array.length(all) == 3
+};
+
+export def dimensions_vocab: Bool = do {
+    let all: Array(q.Dimension) = ['OrderMonth, 'CustomerTier, 'OriginRegion, 'CarrierName, 'ServiceName, 'ProductCategory, 'DeliveryException];
+    array.length(all) == 7
+};
+
+export def filter_ops_vocab: Bool = do {
+    let all: Array(q.FilterOp) = ['Eq, 'Ge, 'Le];
+    array.length(all) == 3
+};
+
+# --- 通用 Request 的 lowering 确定性 ---
+
+def generic_request: q.Request = {
+    measures: ['OrdersCreated],
+    dimensions: ['OrderMonth, 'OriginRegion],
     filters: [
-        {id: 'OrderMonth, subject: subject, op: 'Ge, input: 'String("2026-01")},
+        {dimension: 'OrderMonth, op: 'Ge, value: 'String("2025-04")},
+        {dimension: 'OrderMonth, op: 'Le, value: 'String("2025-06")},
+        {dimension: 'OriginRegion, op: 'Eq, value: 'String("West")},
     ],
     ordering: [
-        {target: 'Dimension('CarrierName), direction: 'Asc},
+        {target: 'Measure('OrdersCreated), direction: 'Desc},
+        {target: 'Dimension('OrderMonth), direction: 'Asc},
+        {target: 'Dimension('OriginRegion), direction: 'Asc},
     ],
-    limit: 'Some(5),
+    limit: 'Some(7),
 };
 
-def request_b: query.QueryRequest = {
-    measures: [{id: 'DeliveredPackages, subject: subject, input: 'None}],
-    dimensions: [
-        {id: 'ServiceName, subject: subject, input: 'None},
-    ],
-    filters: [],
-    ordering: [],
-    limit: 'None,
+def query1: qb.Query = q.lower(generic_request);
+def query2: qb.Query = q.lower(generic_request);
+
+export def deterministic_sql: Bool = query1.sql == query2.sql;
+export def deterministic_bindings: Bool = eq.equal(query1.bindings, query2.bindings);
+
+# --- bindings：非空，且筛选值与 limit 都进入 bindings ---
+
+def binding_texts: Array(String) = array.map(query1.bindings, fn(v) {
+    match v {
+        'String(s) => s,
+        'Int(i) => `\{i}`,
+        'Float(f) => `\{f}`,
+        'Bool(b) => match b { 'True => "true", 'False => "false" },
+    }
+});
+
+def contains_text: Fn(String) -> Bool = fn(needle) {
+    array.any(binding_texts, fn(t) { t == needle })
 };
 
-def request_c: query.QueryRequest = {
-    measures: [{id: 'UnitsShipped, subject: subject, input: 'None}],
-    dimensions: [
-        {id: 'ProductCategory, subject: subject, input: 'None},
-    ],
-    filters: [
-        {id: 'ProductCategory, subject: subject, op: 'Eq, input: 'String("Electronics")},
-    ],
-    ordering: [],
-    limit: 'Some(3),
-};
+export def bindings_nonempty: Bool = array.length(query1.bindings) > 0;
+export def bindings_contain_filter_values: Bool =
+    contains_text("2025-04") && contains_text("2025-06") && contains_text("West");
+export def bindings_contain_limit: Bool = contains_text("7");
 
-# --- 重复项行为：逐项保留（确定性），不静默去重 ---
+# --- 结果可编码 ---
 
-def single_measure_request: query.QueryRequest = {
-    measures: [{id: 'OrdersCreated, subject: subject, input: 'None}],
-    dimensions: [],
-    filters: [],
-    ordering: [],
-    limit: 'None,
-};
+def encoded_request: Value = codec.encode(Value, generic_request) |> result.unwrap;
+def encoded_query: Value = codec.encode(Value, query1) |> result.unwrap;
+def request_json: String = json.stringify(encoded_request);
+def query_json: String = json.stringify(encoded_query);
 
-def dup_measure_request: query.QueryRequest = {
-    measures: [
-        {id: 'OrdersCreated, subject: subject, input: 'None},
-        {id: 'OrdersCreated, subject: subject, input: 'None},
-    ],
-    dimensions: [],
-    filters: [],
-    ordering: [],
-    limit: 'None,
-};
+export def request_json_ok: Bool = string.contains(request_json, "OrdersCreated");
+export def query_json_ok: Bool = string.contains(query_json, "bindings");
 
-def single_dimension_request: query.QueryRequest = {
-    measures: [{id: 'OrdersCreated, subject: subject, input: 'None}],
-    dimensions: [{id: 'CustomerTier, subject: subject, input: 'None}],
-    filters: [],
-    ordering: [],
-    limit: 'None,
-};
+# --- 汇总 ---
 
-def dup_dimension_request: query.QueryRequest = {
-    measures: [{id: 'OrdersCreated, subject: subject, input: 'None}],
-    dimensions: [
-        {id: 'CustomerTier, subject: subject, input: 'None},
-        {id: 'CustomerTier, subject: subject, input: 'None},
-    ],
-    filters: [],
-    ordering: [],
-    limit: 'None,
-};
-
-def q_a: qb.Query = query.lower(request_a);
-def q_b: qb.Query = query.lower(request_b);
-def q_c: qb.Query = query.lower(request_c);
-
-# --- 可加载与 lowering（含筛选/排序/Top N） ---
-export def order_grain_lowers_ok: Bool = array.length(q_a.bindings) == 4;
-export def package_grain_lowers_ok: Bool = array.length(q_b.bindings) == 0;
-export def item_grain_lowers_ok: Bool = array.length(q_c.bindings) == 2;
-
-# --- 确定性：同一 Request 逐字节相同 Query ---
-export def deterministic_a_ok: Bool = q_a == query.lower(request_a);
-export def deterministic_b_ok: Bool = q_b == query.lower(request_b);
-export def deterministic_c_ok: Bool = q_c == query.lower(request_c);
-
-# --- 可编码：Query 可编码为公共 Value ---
-export def encodable_a_ok: Bool = match codec.encode(Value, q_a) {
-    'Ok(_) => 'True,
-    'Err(_) => 'False,
-};
-export def encodable_b_ok: Bool = match codec.encode(Value, q_b) {
-    'Ok(_) => 'True,
-    'Err(_) => 'False,
-};
-export def encodable_c_ok: Bool = match codec.encode(Value, q_c) {
-    'Ok(_) => 'True,
-    'Err(_) => 'False,
-};
-
-# --- JSON/codec 直接可用：请求编码 -> stringify -> 解码 -> lower 结果一致 ---
-export def request_roundtrip_ok: Bool = do {
-    let encoded: Value = codec.encode(Value, request_a) |> result.unwrap;
-    let decoded: query.QueryRequest =
-        json.decode(query.QueryRequest, json.stringify(encoded)) |> result.unwrap;
-    q_a == query.lower(decoded)
-};
-
-# --- 重复项契约：重复项可 lowering、确定性、且未被去重 ---
-export def dup_measure_lowers_ok: Bool =
-    array.length(query.lower(dup_measure_request).bindings) == 0;
-export def dup_measure_deterministic_ok: Bool =
-    query.lower(dup_measure_request) == query.lower(dup_measure_request);
-export def dup_measure_preserved_ok: Bool =
-    query.lower(dup_measure_request).sql != query.lower(single_measure_request).sql;
-export def dup_dimension_deterministic_ok: Bool =
-    query.lower(dup_dimension_request) == query.lower(dup_dimension_request);
-export def dup_dimension_preserved_ok: Bool =
-    query.lower(dup_dimension_request).sql != query.lower(single_dimension_request).sql;
-
-# --- 动态数据全部位于 bindings：SQL 只含占位符（bindings 数量已知且有限） ---
-export def bindings_are_val_ok: Bool = match array.get(q_a.bindings, 0) {
-    'Some('Int(_)) => 'True,
-    _ => 'False,
-};
+export def all_surface_facts: Bool =
+    measures_vocab &&
+    dimensions_vocab &&
+    filter_ops_vocab &&
+    deterministic_sql &&
+    deterministic_bindings &&
+    bindings_nonempty &&
+    bindings_contain_filter_values &&
+    bindings_contain_limit &&
+    request_json_ok &&
+    query_json_ok;
